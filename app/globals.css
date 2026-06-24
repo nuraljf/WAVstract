@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+/* ────────────────────────────────────────────────────────────────────────
+   WAVstract theme. Dark, glass-first. Ported 1:1 from the Expo studio's
+   theme.ts + the jarvis LiquidGlass fingerprint.
+   ──────────────────────────────────────────────────────────────────────── */
+:root {
+  --background: #050505;
+  --foreground: #ffffff;
+
+  /* Brand */
+  --accent: #1a62ff;
+  --danger: #ff4343;
+  --white-80: rgba(255, 255, 255, 0.8);
+  --white-50: rgba(255, 255, 255, 0.5);
+  --white-10: rgba(255, 255, 255, 0.1);
+
+  /* Liquid glass — the ONE foundational surface (see <LiquidGlass>).
+     Components override --glass-fill locally for accent/danger pills, e.g.
+     style={{ ['--glass-fill']: 'var(--accent)' }}. */
+  --glass-fill: rgba(255, 255, 255, 0.08);
+
+  /* Canonical corner radii — the Figma fingerprint. */
+  --glass-radius-lg: 50px;
+  --glass-radius-md: 34px;
+  --glass-radius-sm: 20px;
+
+  /* Shadow stack — exact Figma fingerprint:
+       drop   X0  Y2   B4   S0.5  #000 10%
+       inner  X0  Y0   B2   S0.5  #FFF 50%
+       inner  X2  Y2   B0.5 S-2   #FFF 50%
+       inner  X-2 Y-2  B0.5 S-2   #FFF 50%   */
+  --glass-shadow:
+    0 2px 4px 0.5px rgba(0, 0, 0, 0.1),
+    inset 0 0 2px 0.5px rgba(255, 255, 255, 0.5),
+    inset 2px 2px 0.5px -2px rgba(255, 255, 255, 0.5),
+    inset -2px -2px 0.5px -2px rgba(255, 255, 255, 0.5);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-accent: var(--accent);
+  --color-danger: var(--danger);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
