@@ -5,36 +5,61 @@
    theme.ts + the jarvis LiquidGlass fingerprint.
    ──────────────────────────────────────────────────────────────────────── */
 :root {
-  --background: #050505;
+  --background: #111113;
   --foreground: #ffffff;
 
-  /* Brand */
-  --accent: #1a62ff;
+  /* Brand — accent/primary retuned in the 2026-09 redesign (#3597e2, was #1a62ff) */
+  --accent: #3597e2;
   --danger: #ff4343;
   --white-80: rgba(255, 255, 255, 0.8);
   --white-50: rgba(255, 255, 255, 0.5);
   --white-10: rgba(255, 255, 255, 0.1);
 
+  /* Design tokens (Figma 295:279 — the 2026-09 redesign).
+     surfaces/primary-2 is the row/cover/card base; text/light + text/light-inactive
+     are the two label tints the design ships for every icon and caption. */
+  --surface-2: #161618;
+  --text-light: #e7e7e7;
+  --text-inactive: #acacad;
+
+  /* ── TEMPORARY surface tokens ──────────────────────────────────────────
+     The new design has NO liquid glass. Every surface in 295:279 is a flat
+     fill plus ONE inset rim (nothing else), so these three pairs are the whole
+     visual system:
+
+       default   : #161618                       + inset 0 0 2px .5px rgba(210,212,218,.2)
+       accent    : #3597e2 (selected segment,     + inset 0 0 2px .5px rgba(176,178,182,.4)
+                   play, add)
+       dark-2    : rgba(74,74,77,.4) (selected    + inset 0 0 2px .5px rgba(176,178,182,.4)
+                   filter pill)
+
+     <LiquidGlass> (old design: refraction, dispersion, corner glints,
+     specular ring) is erased; these tokens stand in until Jonathan's new
+     library surface component arrives. */
+  --surface-fill: #161618;
+  --surface-rim: inset 0px 0px 2px 0.5px rgba(210, 212, 218, 0.2);
+  --surface-fill-accent: #3597e2;
+  --surface-rim-active: inset 0px 0px 2px 0.5px rgba(176, 178, 182, 0.4);
+  --surface-fill-dark2: rgba(74, 74, 77, 0.4);
+
   /* Liquid glass — the ONE foundational surface (see <LiquidGlass>).
-     Components override --glass-fill locally for accent/danger pills, e.g.
-     style={{ ['--glass-fill']: 'var(--accent)' }}. */
-  --glass-fill: rgba(255, 255, 255, 0.08);
+     Default fill is the design's dark glass (#28282A 20%, 2026-07 redesign); the
+     primitive takes fill/fillHover as props and animates between them on hover. */
+  --glass-fill: rgba(40, 40, 42, 0.2);
 
   /* Canonical corner radii — the Figma fingerprint. */
   --glass-radius-lg: 50px;
   --glass-radius-md: 34px;
   --glass-radius-sm: 20px;
 
-  /* Shadow stack — exact Figma fingerprint:
-       drop   X0  Y2   B4   S0.5  #000 10%
-       inner  X0  Y0   B2   S0.5  #FFF 50%
-       inner  X2  Y2   B0.5 S-2   #FFF 50%
-       inner  X-2 Y-2  B0.5 S-2   #FFF 50%   */
-  --glass-shadow:
-    0 2px 4px 0.5px rgba(0, 0, 0, 0.1),
-    inset 0 0 2px 0.5px rgba(255, 255, 255, 0.5),
-    inset 2px 2px 0.5px -2px rgba(255, 255, 255, 0.5),
-    inset -2px -2px 0.5px -2px rgba(255, 255, 255, 0.5);
+  /* Inner-shadow-only glass (the "glassy look" WITHOUT the liquid-glass
+     refraction) — used by the slider track + value tooltip, which are solid
+     translucent fills that only carry the Figma inset fingerprint (WAV-57).
+     2026-07 redesign: glint blur 0.5 → 2, white 50% → 30% on all layers. */
+  --glass-inset:
+    inset 0 0 2px 0.5px rgba(255, 255, 255, 0.3),
+    inset 2px 2px 2px -2px rgba(255, 255, 255, 0.3),
+    inset -2px -2px 2px -2px rgba(255, 255, 255, 0.3);
 }
 
 @theme inline {
@@ -49,6 +74,18 @@
 html,
 body {
   height: 100%;
+  overflow: hidden;
+}
+
+/* App-shell: the body is position:fixed so the page is PHYSICALLY unscrollable
+   (only the audio table scrolls). overflow:hidden alone wasn't enough — iOS
+   still scroll-animates the page when the keyboard opens, and countering it
+   with scrollTo() fights the animation (visible black-bar jitter). A fixed
+   body gives iOS nothing to scroll: the keyboard just slides over the app. */
+body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
 }
 
 body {
@@ -56,4 +93,21 @@ body {
   color: var(--foreground);
   font-family: var(--font-geist-sans), system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+
+  /* App-like touch behavior: press-and-hold opens the actions menu, so the
+     browser's own long-press reactions must never fire — no text selection
+     sweep, no iOS copy/share callout, no blue tap flash. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Future-proofing: real text entry (e.g. the rename field when it lands)
+   must stay selectable. */
+input,
+textarea,
+[contenteditable] {
+  -webkit-user-select: text;
+  user-select: text;
 }

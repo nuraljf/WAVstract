@@ -1,11 +1,1 @@
-{
-  "version": "0.0.1",
-  "configurations": [
-    {
-      "name": "next-dev",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
-      "port": 3000
-    }
-  ]
-}
+{"version":"0.0.1","configurations":[{"name":"wavstract","runtimeExecutable":"npm","runtimeArgs":["run","dev"],"port":3000,"autoPort":true},{"name":"orbs-static","runtimeExecutable":"npx","runtimeArgs":["-y","serve","-l","5599","."],"port":5599}]}
