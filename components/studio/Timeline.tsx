@@ -153,7 +153,8 @@ export function Timeline({
             type="button"
             onClick={onPlay}
             aria-label="Play"
-            className="flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[34px]"
+            data-selected="true"
+            className="btn-surface flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[34px]"
             style={{
               background: "var(--surface-fill-accent)",
               boxShadow: "var(--surface-rim-active)",

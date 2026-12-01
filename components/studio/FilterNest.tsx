@@ -55,8 +55,9 @@ export function FilterNest({
             type="button"
             aria-label={label}
             aria-selected={selected}
+            data-selected={selected ? "true" : undefined}
             onClick={() => onSelect(key)}
-            className="flex size-[40px] cursor-pointer items-center justify-center rounded-[34px]"
+            className="btn-surface flex size-[40px] cursor-pointer items-center justify-center rounded-[34px]"
             style={
               selected
                 ? {

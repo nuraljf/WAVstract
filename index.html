@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>AI Orbs — voice-reactive 2D glow pack</title>
+<style>
+  :root { --bg: #0A0516; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    background-image: radial-gradient(125% 90% at 50% 35%, #160b30 0%, #0A0516 55%, #050210 100%);
+    overflow: hidden;
+    font-family: "Inter", "Helvetica Neue", system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+    color: #fff;
+    -webkit-font-smoothing: antialiased;
+  }
+  canvas { display: block; position: fixed; inset: 0; }
+
+  /* ---- floating orb labels (synced to 3D->screen each frame) ---- */
+  #labels { position: fixed; inset: 0; pointer-events: none; z-index: 2; }
+  .orb-label {
+    position: absolute; transform: translate(-50%, -120%);
+    font-weight: 300; font-size: clamp(13px, 1.7vw, 24px);
+    letter-spacing: 0.06em; color: rgba(255,255,255,0.96);
+    text-shadow: 0 0 22px rgba(160,180,255,0.35); white-space: nowrap;
+    will-change: left, top;
+  }
+
+  /* ---- bottom control bar: per-orb colour + mic status ---- */
+  #controls {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    z-index: 3; display: flex; align-items: center; gap: 14px;
+    padding: 10px 16px; border-radius: 999px;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.10);
+    backdrop-filter: blur(14px) saturate(1.2);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2);
+    box-shadow: 0 8px 40px rgba(0,0,0,0.45);
+  }
+  .swatch { position: relative; width: 26px; height: 26px; cursor: pointer; }
+  .swatch input {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    border: none; padding: 0; background: none; cursor: pointer; opacity: 0;
+  }
+  .swatch .dot {
+    position: absolute; inset: 0; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.85);
+    box-shadow: 0 0 14px currentColor, inset 0 0 6px rgba(255,255,255,0.4);
+  }
+  .divider { width: 1px; height: 24px; background: rgba(255,255,255,0.14); }
+  #mic-btn {
+    display: flex; align-items: center; gap: 8px;
+    font: inherit; font-size: 13px; letter-spacing: 0.02em;
+    color: #fff; cursor: pointer; user-select: none;
+    background: rgba(120,140,255,0.16); border: 1px solid rgba(150,170,255,0.35);
+    padding: 7px 14px; border-radius: 999px; white-space: nowrap;
+    transition: background .2s, border-color .2s;
+  }
+  #mic-btn:hover { background: rgba(120,140,255,0.28); }
+  #mic-btn .ring {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: #ff5d73; box-shadow: 0 0 10px #ff5d73; transition: background .2s, box-shadow .2s;
+  }
+  #mic-btn.live .ring { background: #4dffa6; box-shadow: 0 0 12px #4dffa6; animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{ transform: scale(1); opacity:1 } 50%{ transform: scale(1.5); opacity:.6 } }
+
+  .hint {
+    position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%); z-index: 2;
+    font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase;
+    color: rgba(255,255,255,0.30); pointer-events: none; text-align: center;
+  }
+</style>
+</head>
+<body>
+  <div id="labels"></div>
+  <div class="hint" id="hint">speak or play music — the orbs are listening</div>
+
+  <!-- per-orb colour pickers + mic toggle are injected by JS -->
+  <div id="controls">
+    <div id="swatches" style="display:flex; gap:12px; align-items:center;"></div>
+    <div class="divider"></div>
+    <div id="mic-btn"><span class="ring"></span><span id="mic-label">Enable microphone</span></div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+  /* ===========================================================================
+     Voice-reactive 2D AI orbs — Velion · Arden · Nyra · Elix · Evoa
+     - Orthographic camera + flat quads  => genuinely 2D (no 3D sphere shading)
+     - Each orb = its own ShaderMaterial, fully procedural GLSL (no textures)
+     - Web Audio mic analyser drives uLevel / uBass / uTreble => the orbs pulse,
+       churn faster and glow brighter with sound. Falls back to gentle idle.
+     - Each orb's colour is live-customisable via the bottom control bar.
+     =========================================================================== */
+
+  // --- shared noise (3D simplex + fbm) used as animated 2D noise via z=time ---
+  const NOISE_GLSL = /* glsl */`
+    vec3 mod289(vec3 x){ return x - floor(x*(1.0/289.0))*289.0; }
+    vec4 mod289(vec4 x){ return x - floor(x*(1.0/289.0))*289.0; }
+    vec4 permute(vec4 x){ return mod289(((x*34.0)+1.0)*x); }
+    vec4 taylorInvSqrt(vec4 r){ return 1.79284291400159 - 0.85373472095314*r; }
+    float snoise(vec3 v){
+      const vec2 C = vec2(1.0/6.0, 1.0/3.0); const vec4 D = vec4(0.0,0.5,1.0,2.0);
+      vec3 i=floor(v+dot(v,C.yyy)); vec3 x0=v-i+dot(i,C.xxx);
+      vec3 g=step(x0.yzx,x0.xyz); vec3 l=1.0-g; vec3 i1=min(g.xyz,l.zxy); vec3 i2=max(g.xyz,l.zxy);
+      vec3 x1=x0-i1+C.xxx; vec3 x2=x0-i2+C.yyy; vec3 x3=x0-D.yyy; i=mod289(i);
+      vec4 p=permute(permute(permute(i.z+vec4(0.0,i1.z,i2.z,1.0))+i.y+vec4(0.0,i1.y,i2.y,1.0))+i.x+vec4(0.0,i1.x,i2.x,1.0));
+      float n_=0.142857142857; vec3 ns=n_*D.wyz-D.xzx;
+      vec4 j=p-49.0*floor(p*ns.z*ns.z); vec4 x_=floor(j*ns.z); vec4 y_=floor(j-7.0*x_);
+      vec4 x=x_*ns.x+ns.yyyy; vec4 y=y_*ns.x+ns.yyyy; vec4 h=1.0-abs(x)-abs(y);
+      vec4 b0=vec4(x.xy,y.xy); vec4 b1=vec4(x.zw,y.zw);
+      vec4 s0=floor(b0)*2.0+1.0; vec4 s1=floor(b1)*2.0+1.0; vec4 sh=-step(h,vec4(0.0));
+      vec4 a0=b0.xzyw+s0.xzyw*sh.xxyy; vec4 a1=b1.xzyw+s1.xzyw*sh.zzww;
+      vec3 p0=vec3(a0.xy,h.x); vec3 p1=vec3(a0.zw,h.y); vec3 p2=vec3(a1.xy,h.z); vec3 p3=vec3(a1.zw,h.w);
+      vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));
+      p0*=norm.x; p1*=norm.y; p2*=norm.z; p3*=norm.w;
+      vec4 m=max(0.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.0); m=m*m;
+      return 42.0*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));
+    }
+    float fbm(vec3 p){ float v=0.0, a=0.5; for(int i=0;i<4;i++){ v+=a*snoise(p); p*=2.02; a*=0.5; } return v; }
+    float hash21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+  `;
+
+  // shared prelude for every orb fragment shader
+  const HEAD = NOISE_GLSL + /* glsl */`
+    uniform float uTime;   // seconds
+    uniform vec3  uColor;  // user-customisable base colour
+    uniform float uLevel;  // overall mic loudness 0..1
+    uniform float uBass;   // low-band energy 0..1
+    uniform float uTreble; // high-band energy 0..1
+    varying vec2 vUv;
+
+    // build a coherent dark/base/light ramp from one base colour
+    vec3 shade(vec3 base, float k){
+      vec3 lite = mix(base, vec3(1.0), 0.78);
+      vec3 dark = base * 0.16;
+      return k < 0.0 ? mix(base, dark, clamp(-k,0.0,1.0)) : mix(base, lite, clamp(k,0.0,1.0));
+    }
+  `;
+
+  // shared 2D quad vertex shader
+  const VERT = /* glsl */`
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }
+  `;
+
+  // ---- ORB 1 · VELION — soft misty fluid marble -----------------------------
+  const F_VELION = HEAD + /* glsl */`
+    void main(){
+      vec2 p=(vUv-0.5)*2.0; float r=length(p); float t=uTime*0.18; float a=uLevel;
+      float orbR = 0.82 + uBass*0.07 + a*0.05;
+      vec2 w = vec2(fbm(vec3(p*1.4 + t, 0.0)), fbm(vec3(p*1.4 - t, 3.1)));
+      float n = fbm(vec3(p*2.0 + w*0.8*(1.0+a*1.2), t*0.6)); n = n*0.5+0.5;
+      vec3 col = shade(uColor, (n-0.5)*1.1 + 0.22);
+      // soft white mist for depth
+      float mist = smoothstep(0.35,0.95, fbm(vec3(p*1.6 - t*0.5, 1.7))*0.5+0.5);
+      col = mix(col, vec3(0.96,0.97,1.0), mist*0.42);
+      // luminous inner light, upper-left (flat 2D, just a gradient)
+      float il = smoothstep(1.15, 0.0, length(p - vec2(-0.28,0.30)));
+      col *= 0.80 + 0.34*il;
+      float disc = smoothstep(orbR, orbR-0.14, r);
+      col += shade(uColor,1.0) * smoothstep(orbR-0.18,orbR,r) * disc * (0.3 + uTreble*0.6);
+      gl_FragColor = vec4(col*disc, disc);
+    }
+  `;
+
+  // ---- ORB 2 · ARDEN — clean flowing two-tone gradient ----------------------
+  const F_ARDEN = HEAD + /* glsl */`
+    void main(){
+      vec2 p=(vUv-0.5)*2.0; float r=length(p); float t=uTime*0.15; float a=uLevel;
+      float orbR = 0.84 + uBass*0.05 + a*0.04;
+      float g = (p.y*0.5+0.5) + 0.28*fbm(vec3(p*1.1 + vec2(t*0.5,0.0), t*0.3))*(1.0+a);
+      g = clamp(g,0.0,1.0);
+      vec3 col = mix(shade(uColor,-0.45), shade(uColor,0.78), smoothstep(0.05,0.95,g));
+      col = mix(col, shade(uColor,0.30), 0.14 + 0.10*sin(t + p.x*2.0));
+      float il = smoothstep(1.15,0.0, length(p - vec2(-0.25,0.28)));
+      col *= 0.82 + 0.30*il;
+      float disc = smoothstep(orbR, orbR-0.16, r);
+      col += shade(uColor,1.0) * smoothstep(orbR-0.18,orbR,r) * disc * (0.25 + uTreble*0.5);
+      gl_FragColor = vec4(col*disc, disc);
+    }
+  `;
+
+  // ---- ORB 3 · NYRA — glowing ring with a dark core -------------------------
+  const F_NYRA = HEAD + /* glsl */`
+    void main(){
+      vec2 p=(vUv-0.5)*2.0; float r=length(p); float t=uTime*0.20; float a=uLevel;
+      float orbR = 0.82 + uBass*0.06 + a*0.04;
+      float holeR = 0.36 + uBass*0.06 + a*0.03;          // dark centre breathes with sound
+      float n = fbm(vec3(p*2.4 + vec2(t, -t*0.6), t*0.7)); n = n*0.5+0.5;
+      vec3 col = shade(uColor, (n-0.4)*1.2 + 0.25);
+      // annular band between holeR and orbR
+      float band = smoothstep(holeR-0.06, holeR+0.07, r) * smoothstep(orbR, orbR-0.16, r);
+      // bright inner lip of the ring
+      col += shade(uColor,1.0) * smoothstep(holeR+0.10, holeR-0.02, r) * (0.35 + uTreble*0.6) * band;
+      gl_FragColor = vec4(col*band, band);   // centre stays transparent => visible hole
+    }
+  `;
+
+  // ---- ORB 4 · ELIX — bright electric plasma --------------------------------
+  const F_ELIX = HEAD + /* glsl */`
+    void main(){
+      vec2 p=(vUv-0.5)*2.0; float r=length(p); float t=uTime*0.22; float a=uLevel;
+      float orbR = 0.82 + uBass*0.08 + a*0.06;
+      vec2 w = vec2(fbm(vec3(p*1.6 + t, 0.0)), fbm(vec3(p*1.6 - t, 5.0)));
+      float n = fbm(vec3(p*2.6 + w*1.1*(1.0+a*1.6), t*0.9)); n = n*0.5+0.5;
+      vec3 col = mix(shade(uColor,1.0), shade(uColor,-0.4), smoothstep(0.35,0.72,n));
+      float core = smoothstep(0.7,0.0,r);
+      col = mix(col, vec3(0.85,0.95,1.0), core*0.35*(0.6+a));   // hot centre flares with sound
+      float fil = smoothstep(0.46,0.5,n) - smoothstep(0.5,0.54,n);
+      col += shade(uColor,1.0) * fil * (0.6 + uTreble);
+      float il = smoothstep(1.15,0.0, length(p - vec2(-0.20,0.25)));
+      col *= 0.80 + 0.30*il;
+      float disc = smoothstep(orbR, orbR-0.12, r);
+      col += shade(uColor,1.0) * smoothstep(orbR-0.16,orbR,r) * disc * (0.3 + uTreble*0.7);
+      gl_FragColor = vec4(col*disc, disc);
+    }
+  `;
+
+  // ---- ORB 5 · EVOA — holographic iridescent + grain ------------------------
+  const F_EVOA = HEAD + /* glsl */`
+    void main(){
+      vec2 p=(vUv-0.5)*2.0; float r=length(p); float t=uTime*0.20; float a=uLevel;
+      float orbR = 0.82 + uBass*0.06 + a*0.05;
+      float warp = fbm(vec3(p*1.6, t*0.6));
+      float h = fract( atan(p.y,p.x)/6.2831853 + 0.35*warp*(1.0+a) + t*0.06 );
+      vec3 cyan=vec3(0.10,0.95,1.0), mag=vec3(1.0,0.16,0.82), pur=vec3(0.40,0.10,0.85);
+      vec3 irid = h<0.5 ? mix(cyan,mag,smoothstep(0.0,0.5,h)) : mix(mag,pur,smoothstep(0.5,1.0,h));
+      vec3 col = mix(irid, shade(uColor,0.4), 0.45);            // tint iridescence toward user colour
+      float gr = hash21(gl_FragCoord.xy + floor(uTime*20.0));    // fine matte grain
+      col *= 0.85 + 0.15*gr; col -= (gr-0.5)*0.05;
+      float il = smoothstep(1.15,0.0, length(p - vec2(-0.20,0.25)));
+      col *= 0.82 + 0.30*il;
+      float disc = smoothstep(orbR, orbR-0.12, r);
+      col += mix(cyan,mag,r) * smoothstep(orbR-0.16,orbR,r) * disc * (0.3 + uTreble*0.7);
+      gl_FragColor = vec4(col*disc, disc);
+    }
+  `;
+
+  // ---- atmospheric halo (additive, behind each orb, pulses with sound) ------
+  // uHole > 0 carves a dark centre out of the glow so ring-orbs (Nyra) keep
+  // their open core instead of having it filled in by their own halo.
+  const F_HALO = /* glsl */`
+    uniform vec3  uColor; uniform float uTime; uniform float uLevel; uniform float uBass;
+    uniform float uInner; uniform float uHole;
+    varying vec2 vUv;
+    void main(){
+      float r = length(vUv-0.5)*2.0;
+      float glow = smoothstep(1.0, uInner, r);
+      glow = pow(glow, 2.3);
+      glow *= smoothstep(uHole, uHole + 0.10, r);   // ring cutout when uHole>0
+      glow *= (0.35 + uLevel*1.25 + uBass*0.4) * (0.92 + 0.08*sin(uTime*0.9));
+      vec3 c = mix(uColor, vec3(1.0), 0.22);
+      gl_FragColor = vec4(c*glow, glow);
+    }
+  `;
+
+  // ---------------------------------------------------------------------------
+  // Orb catalogue — name, fragment shader, default colour.
+  // ---------------------------------------------------------------------------
+  const CATALOG = [
+    { name: 'Velion', frag: F_VELION, color: '#6E8BFF', hole: 0.0 },
+    { name: 'Arden',  frag: F_ARDEN,  color: '#7A6CF0', hole: 0.0 },
+    { name: 'Nyra',   frag: F_NYRA,   color: '#9B5BF2', hole: 0.22 }, // ring orb: donut halo
+    { name: 'Elix',   frag: F_ELIX,   color: '#3AA0FF', hole: 0.0 },
+    { name: 'Evoa',   frag: F_EVOA,   color: '#8B6BFF', hole: 0.0 },
+  ];
+
+  let scene, camera, renderer, clock;
+  const orbs = [];
+  const tmpV = new THREE.Vector3();
+
+  function init(){
+    scene = new THREE.Scene();
+    clock = new THREE.Clock();
+
+    // Orthographic camera => pure 2D (no perspective foreshortening).
+    const aspect = innerWidth / innerHeight;
+    camera = new THREE.OrthographicCamera(-aspect, aspect, 1, -1, 0.1, 10);
+    camera.position.z = 2;
+
+    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setClearColor(0x0a0516, 1);
+    renderer.setSize(innerWidth, innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const quad = new THREE.PlaneGeometry(1, 1);
+    const labelHost = document.getElementById('labels');
+    const swatchHost = document.getElementById('swatches');
+
+    CATALOG.forEach((def, i) => {
+      const group = new THREE.Group();
+      scene.add(group);
+
+      const col = new THREE.Color(def.color);
+      // shared, per-orb audio/colour uniforms
+      const U = {
+        uTime:   { value: 0 },
+        uColor:  { value: col },
+        uLevel:  { value: 0 },
+        uBass:   { value: 0 },
+        uTreble: { value: 0 },
+        uInner:  { value: 0.42 },
+        uHole:   { value: def.hole || 0 },
+      };
+
+      // halo (additive, drawn behind)
+      const haloMat = new THREE.ShaderMaterial({
+        uniforms: { uColor:U.uColor, uTime:U.uTime, uLevel:U.uLevel, uBass:U.uBass, uInner:U.uInner, uHole:U.uHole },
+        vertexShader: VERT, fragmentShader: F_HALO,
+        transparent: true, depthWrite: false, depthTest: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const halo = new THREE.Mesh(quad, haloMat);
+      halo.renderOrder = 0; group.add(halo);
+
+      // the orb — unique ShaderMaterial, normal alpha blend over the halo
+      const orbMat = new THREE.ShaderMaterial({
+        uniforms: U, vertexShader: VERT, fragmentShader: def.frag,
+        transparent: true, depthWrite: false, depthTest: false,
+      });
+      const orb = new THREE.Mesh(quad, orbMat);
+      orb.renderOrder = 1; group.add(orb);
+
+      // floating HTML label
+      const label = document.createElement('div');
+      label.className = 'orb-label'; label.textContent = def.name;
+      labelHost.appendChild(label);
+
+      // colour swatch in the control bar
+      const sw = document.createElement('label');
+      sw.className = 'swatch'; sw.title = def.name + ' colour';
+      sw.innerHTML = `<span class="dot" style="color:${def.color};background:${def.color}"></span>
+                      <input type="color" value="${def.color}" aria-label="${def.name} colour">`;
+      const input = sw.querySelector('input');
+      const dot = sw.querySelector('.dot');
+      input.addEventListener('input', e => {
+        col.set(e.target.value);             // uColor shared by orb + halo -> recolours both
+        dot.style.color = e.target.value; dot.style.background = e.target.value;
+      });
+      swatchHost.appendChild(sw);
+
+      orbs.push({ group, orb, halo, uniforms: U, label });
+    });
+
+    layout();
+    window.addEventListener('resize', layout);
+    setupMicButton();
+  }
+
+  // Responsive grid: one wide row when there's room, wrapping on narrow screens.
+  function layout(){
+    const aspect = innerWidth / innerHeight;
+    camera.left = -aspect; camera.right = aspect; camera.top = 1; camera.bottom = -1;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+
+    let cols = aspect >= 1.7 ? 5 : aspect >= 1.1 ? 3 : aspect >= 0.7 ? 2 : 1;
+    cols = Math.min(orbs.length, cols);
+    const rows = Math.ceil(orbs.length / cols);
+
+    const worldW = 2 * aspect, worldH = 2;
+    const cellW = worldW / cols, cellH = worldH / rows;
+    const cell = Math.min(cellW, cellH);
+    const orbQuad = cell * 0.82;   // visual orb size
+    const haloQuad = cell * 1.55;  // soft glow reaches into neighbours
+
+    orbs.forEach((o, i) => {
+      const cx = i % cols, cy = Math.floor(i / cols);
+      const x = -worldW/2 + cellW*(cx + 0.5);
+      const y =  worldH/2 - cellH*(cy + 0.5);
+      o.group.position.set(x, y, 0);
+      o.orb.scale.setScalar(orbQuad);
+      o.halo.scale.setScalar(haloQuad);
+      // halo inner edge = orb radius as a fraction of the halo quad half-size
+      o.uniforms.uInner.value = (0.82 * orbQuad * 0.5) / (haloQuad * 0.5);
+      o._labelOffset = orbQuad * 0.46;
+    });
+  }
+
+  // ===========================================================================
+  // Microphone analysis
+  // ===========================================================================
+  let analyser = null, freq = null, audioOn = false;
+  let aLevel = 0, aBass = 0, aTreble = 0;
+
+  function setupMicButton(){
+    const btn = document.getElementById('mic-btn');
+    const label = document.getElementById('mic-label');
+    btn.addEventListener('click', async () => {
+      if (audioOn) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+        label.textContent = 'Mic needs http://localhost'; return;
+      }
+      label.textContent = 'Requesting…';
+      const ok = await enableMic();
+      if (ok){ btn.classList.add('live'); label.textContent = 'Listening'; }
+      else   { label.textContent = 'Mic blocked — idle mode'; }
+    });
+  }
+
+  async function enableMic(){
+    try{
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } });
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      await ctx.resume();
+      const src = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.82;
+      src.connect(analyser);
+      freq = new Uint8Array(analyser.frequencyBinCount);
+      audioOn = true;
+      return true;
+    } catch (e){ return false; }
+  }
+
+  function readAudio(t){
+    if (audioOn && analyser){
+      analyser.getByteFrequencyData(freq);
+      const n = freq.length;
+      const bEnd = Math.max(1, Math.floor(n * 0.08));
+      const mEnd = Math.floor(n * 0.35);
+      let b = 0, m = 0, tr = 0;
+      for (let i = 0; i < n; i++){
+        const v = freq[i] / 255;
+        if (i < bEnd) b += v; else if (i < mEnd) m += v; else tr += v;
+      }
+      b /= bEnd; m /= (mEnd - bEnd); tr /= (n - mEnd);
+      const overall = Math.min(1, b*0.7 + m*0.9 + tr*0.7);
+      // smooth toward the new reading for an organic, lagging response
+      aLevel  += (overall            - aLevel)  * 0.35;
+      aBass   += (Math.min(1, b*1.3) - aBass)   * 0.40;
+      aTreble += (Math.min(1, tr*1.4)- aTreble) * 0.40;
+    } else {
+      // idle: subtle synthetic "breathing" so the orbs are never static
+      const idle = 0.11 + 0.05*Math.sin(t*1.3) + 0.03*Math.sin(t*0.7 + 1.0);
+      aLevel  += (idle        - aLevel)  * 0.05;
+      aBass   += (idle*0.85    - aBass)  * 0.05;
+      aTreble += (0.05 + 0.04*Math.sin(t*2.1) - aTreble) * 0.05;
+    }
+  }
+
+  // place each HTML label just above its orb
+  function updateLabels(){
+    for (const o of orbs){
+      tmpV.set(o.group.position.x, o.group.position.y + (o._labelOffset || 0.2), 0);
+      tmpV.project(camera);
+      o.label.style.left = (tmpV.x * 0.5 + 0.5) * innerWidth + 'px';
+      o.label.style.top  = (-tmpV.y * 0.5 + 0.5) * innerHeight + 'px';
+    }
+  }
+
+  function animate(){
+    requestAnimationFrame(animate);
+    const t = clock.getElapsedTime();
+    readAudio(t);
+
+    orbs.forEach(o => {
+      const U = o.uniforms;
+      U.uTime.value   = t;
+      U.uLevel.value  = aLevel;
+      U.uBass.value   = aBass;
+      U.uTreble.value = aTreble;
+    });
+
+    updateLabels();
+    renderer.render(scene, camera);
+  }
+
+  init();
+  animate();
+  </script>
+</body>
+</html>

@@ -48,6 +48,7 @@ export type ValueSliderProps = {
 export function ValueSlider({
   min,
   max,
+  anchor,
   value,
   format,
   onChange,
@@ -138,6 +139,13 @@ export function ValueSlider({
   };
 
   const center = laneW > 0 ? centerFor(value) : 0;
+  // The track follows the thumb from the anchor (the BPM base / the volume
+  // floor) to wherever the thumb is — the anchored capsule the old slider had.
+  // At the anchor it collapses to the 25px ring, which is the state 295:1284
+  // depicts.
+  const anchorCenter = laneW > 0 ? centerFor(anchor ?? value) : 0;
+  const fillLeft = Math.min(anchorCenter, center) - RING / 2;
+  const fillWidth = Math.abs(center - anchorCenter) + RING;
 
   return (
     <div className="flex w-full flex-col items-center gap-[10px]">
@@ -146,7 +154,7 @@ export function ValueSlider({
         {format(value)}
       </p>
 
-      {/* lane + ring thumb */}
+      {/* lane + anchored track + ring thumb */}
       <div
         ref={laneRef}
         onPointerDown={onPointerDown}
@@ -162,26 +170,38 @@ export function ValueSlider({
         }}
       >
         {laneW > 0 && (
-          <span
-            className="pointer-events-none absolute rounded-full"
-            style={{
-              left: center - RING / 2,
-              top: (LANE_H - RING) / 2,
-              width: RING,
-              height: RING,
-              background: "var(--surface-fill-accent)",
-            }}
-          >
+          <>
             <span
-              className="absolute rounded-full bg-white"
+              className="pointer-events-none absolute rounded-full"
               style={{
-                left: THUMB_INSET,
-                top: THUMB_INSET,
-                width: THUMB,
-                height: THUMB,
+                left: fillLeft,
+                top: 0,
+                width: fillWidth,
+                height: LANE_H,
+                background: "var(--surface-fill-accent)",
               }}
             />
-          </span>
+            <span
+              className="pointer-events-none absolute rounded-full"
+              style={{
+                left: center - RING / 2,
+                top: (LANE_H - RING) / 2,
+                width: RING,
+                height: RING,
+                background: "var(--surface-fill-accent)",
+              }}
+            >
+              <span
+                className="absolute rounded-full bg-white"
+                style={{
+                  left: THUMB_INSET,
+                  top: THUMB_INSET,
+                  width: THUMB,
+                  height: THUMB,
+                }}
+              />
+            </span>
+          </>
         )}
       </div>
     </div>

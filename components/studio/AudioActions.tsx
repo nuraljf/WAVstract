@@ -1,6 +1,6 @@
 "use client";
 
-// AudioActions — the row menu, 1:1 from Figma 304:56 ("audio actions").
+// AudioActions — the row menu. Visuals 1:1 from Figma 304:56 ("audio actions"):
 //
 //   panel    126.955x165, fill #161618, radius 26, p-10, gap 5,
 //            inset rim 0 0 2px .5px rgba(210,212,218,.2)
@@ -9,18 +9,18 @@
 //     Favorite ic-heart-outline.svg 13.34x12.33  label text/light-inactive #acacad
 //     Delete   ic-trash.svg         12.67x13.5   label text/dark-error     #9f2122
 //
-// The design's first button carries the active fill (interactive/dark-2 +
-// inset rim rgba(176,178,182,.4)); that state is applied to whichever row is
-// hovered or pressed. The design defines no scrim, no motion and no alternate
-// labels, so none is drawn.
+// Button states come from the library's own rules: hover/press = the 114:271
+// treatment (interactive/dark fill + inset 0 0 2px 0 rgba(112,114,117,.4)), and
+// the dark-2 + light-rim pair the design shows on Rename is the SELECTED state,
+// which a menu row only takes while it is being pressed.
 //
-// Positioning + trigger are app behaviour inherited from the previous build (the
-// design frame is detached from any row): the panel is portalled to <body>,
-// right-aligned to the pressed row and flipped above it when there is no room
-// below, and it closes on any outside press.
+// Motion is the original menu's, unchanged: a dimmed, blurred scrim fades up,
+// the panel blooms out of the row's edge (scale + de-blur on the .bouncy spring,
+// origin on the corner nearest the row) and the rows stagger in.
 
-import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { createPortal } from "react-dom";
+import { SPRING } from "./motion";
 
 const PANEL_W = 126.955;
 const PANEL_H = 165; // 10 + 45 + 5 + 45 + 5 + 45 + 10
@@ -47,19 +47,6 @@ export function AudioActions({
   onRename,
   onDelete,
 }: AudioActionsProps) {
-  const [hover, setHover] = useState<AudioAction | null>(null);
-
-  useEffect(() => {
-    if (!open) setHover(null);
-  }, [open]);
-
-  if (!open || !anchor) return null;
-
-  // right-aligned to the row, below it unless that would leave the viewport
-  const right = Math.max(8, Math.min(window.innerWidth - PANEL_W - 8, anchor.right - PANEL_W));
-  const below = anchor.bottom + GAP;
-  const top = below + PANEL_H > window.innerHeight - 8 ? anchor.top - GAP - PANEL_H : below;
-
   const rows: {
     key: AudioAction;
     label: string;
@@ -98,57 +85,74 @@ export function AudioActions({
     },
   ];
 
-  return createPortal(
-    <>
-      {/* outside-press catcher — invisible, the design ships no scrim */}
-      <div className="fixed inset-0 z-40" onClick={onClose} onContextMenu={onClose} />
-      <div
-        role="menu"
-        aria-label="Audio actions"
-        data-favorited={favorited ? "true" : undefined}
-        className="fixed z-50 flex flex-col items-start justify-center gap-[5px] overflow-clip rounded-[26px] p-[10px]"
-        style={{
-          left: right,
-          top,
-          width: PANEL_W,
-          background: "var(--surface-fill)",
-          boxShadow: "var(--surface-rim)",
-        }}
-      >
-        {rows.map(({ key, label, icon, iw, ih, color, onClick }) => {
-          const active = hover === key;
-          return (
-            <button
-              key={key}
-              type="button"
-              role="menuitem"
-              onMouseEnter={() => setHover(key)}
-              onMouseLeave={() => setHover(null)}
-              onPointerDown={() => setHover(key)}
-              onClick={() => {
-                onClick();
-                onClose();
+  // right-aligned to the row, below it unless that would leave the viewport
+  const right = anchor
+    ? Math.max(8, Math.min(window.innerWidth - PANEL_W - 8, anchor.right - PANEL_W))
+    : 0;
+  const below = anchor ? anchor.bottom + GAP : 0;
+  const flipped = anchor ? below + PANEL_H > window.innerHeight - 8 : false;
+  const top = anchor ? (flipped ? anchor.top - GAP - PANEL_H : below) : 0;
+
+  return (
+    <AnimatePresence>
+      {open && anchor && (
+        <motion.div key="audio-actions" className="pointer-events-none">
+          {/* scrim — dimmed + blurred, fades up behind the panel */}
+          <motion.div
+            className="pointer-events-auto fixed inset-0 z-40"
+            style={{ background: "rgba(0,0,0,0.35)", backdropFilter: "blur(8px)" }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: "easeOut" }}
+            onClick={onClose}
+            onContextMenu={onClose}
+          />
+          {createPortal(
+            <motion.div
+              role="menu"
+              aria-label="Audio actions"
+              data-favorited={favorited ? "true" : undefined}
+              className="fixed z-50 flex flex-col items-start justify-center gap-[5px] overflow-clip rounded-[26px] p-[10px]"
+              style={{
+                left: right,
+                top,
+                width: PANEL_W,
+                background: "var(--surface-fill)",
+                boxShadow: "var(--surface-rim)",
+                transformOrigin: flipped ? "top right" : "bottom right",
               }}
-              className="flex h-[45px] w-full cursor-pointer items-center gap-[5px] overflow-clip rounded-[20px] px-[14px] py-[12px]"
-              style={
-                active
-                  ? {
-                      background: "var(--surface-fill-dark2)",
-                      boxShadow: "var(--surface-rim-active)",
-                    }
-                  : undefined
-              }
+              initial={{ opacity: 0, scale: 0.9, filter: "blur(10px)" }}
+              animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+              exit={{ opacity: 0, scale: 0.94, filter: "blur(6px)" }}
+              transition={SPRING.bouncy}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={icon} alt="" width={iw} height={ih} className="shrink-0" />
-              <span className="text-[16px] leading-[21px] whitespace-nowrap" style={{ color }}>
-                {label}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </>,
-    document.body,
+              {rows.map(({ key, label, icon, iw, ih, color, onClick }, i) => (
+                <motion.button
+                  key={key}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onClick();
+                    onClose();
+                  }}
+                  className="btn-surface flex h-[45px] w-full cursor-pointer items-center gap-[5px] overflow-clip rounded-[20px] px-[14px] py-[12px]"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ ...SPRING.snappy, delay: 0.05 + i * 0.04 }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={icon} alt="" width={iw} height={ih} className="shrink-0" />
+                  <span className="text-[16px] leading-[21px] whitespace-nowrap" style={{ color }}>
+                    {label}
+                  </span>
+                </motion.button>
+              ))}
+            </motion.div>,
+            document.body,
+          )}
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

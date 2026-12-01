@@ -71,6 +71,7 @@ export function ExtractActions({
             key={key}
             type="button"
             aria-pressed={selected}
+            data-selected={selected ? "true" : undefined}
             onClick={() => {
               if (key === "extract") {
                 setPressed("extract");
@@ -79,7 +80,7 @@ export function ExtractActions({
                 void handlePaste();
               }
             }}
-            className="relative flex h-[41px] w-[160px] cursor-pointer items-center justify-center gap-[5px] rounded-[26px]"
+            className="btn-surface relative flex h-[41px] w-[160px] cursor-pointer items-center justify-center gap-[5px] rounded-[26px]"
           >
             {selected && (
               <span

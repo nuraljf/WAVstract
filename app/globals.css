@@ -42,6 +42,13 @@
   --surface-rim-active: inset 0px 0px 2px 0.5px rgba(176, 178, 182, 0.4);
   --surface-fill-dark2: rgba(74, 74, 77, 0.4);
 
+  /* Button states (Figma 114:271 "state=hover, mode=dark" + 304:56 selected):
+       hover    interactive/dark   rgba(40,40,42,.4) + inset 0 0 2px 0 rgba(112,114,117,.4)
+       selected interactive/dark-2 rgba(74,74,77,.4) + inset 0 0 2px .5px rgba(176,178,182,.4)
+     Every button — default or icon — shares these. */
+  --btn-hover-fill: rgba(40, 40, 42, 0.4);
+  --btn-hover-rim: inset 0px 0px 2px 0 rgba(112, 114, 117, 0.4);
+
   /* Liquid glass — the ONE foundational surface (see <LiquidGlass>).
      Default fill is the design's dark glass (#28282A 20%, 2026-07 redesign); the
      primitive takes fill/fillHover as props and animates between them on hover. */
@@ -110,4 +117,28 @@ textarea,
 [contenteditable] {
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* ── Button states — one behaviour for every button ──────────────────────
+   Figma 114:271 (state=hover) is the hover treatment for ALL buttons, default
+   and icon alike: interactive/dark fill + inset 0 0 2px 0 rgba(112,114,117,.4).
+   Selected buttons keep their own fill (data-selected="true" opts out), and the
+   fill/rim cross-fade on the app's shared spring timing. */
+.btn-surface {
+  transition:
+    background-color 160ms cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 160ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (hover: hover) {
+  .btn-surface:hover:not([data-selected="true"]) {
+    background-color: var(--btn-hover-fill);
+    box-shadow: var(--btn-hover-rim);
+  }
+}
+
+/* Touch devices get the same treatment on press. */
+.btn-surface:active:not([data-selected="true"]) {
+  background-color: var(--btn-hover-fill);
+  box-shadow: var(--btn-hover-rim);
 }

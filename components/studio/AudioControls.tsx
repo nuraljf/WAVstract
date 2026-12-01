@@ -54,8 +54,9 @@ export function AudioControls() {
               type="button"
               role="tab"
               aria-selected={selected}
+              data-selected={selected ? "true" : undefined}
               onClick={() => setTab(key)}
-              className="relative flex h-[41px] w-[160px] cursor-pointer items-center justify-center gap-[5px] rounded-[26px]"
+              className="btn-surface relative flex h-[41px] w-[160px] cursor-pointer items-center justify-center gap-[5px] rounded-[26px]"
             >
               {selected && (
                 <span
@@ -88,6 +89,7 @@ export function AudioControls() {
           <ValueSlider
             min={100}
             max={1000}
+            anchor={100}
             value={volume}
             format={(v) => `${Math.round(v)}%`}
             onChange={(v) => setVolume(Math.round(v))}
@@ -97,6 +99,7 @@ export function AudioControls() {
           <ValueSlider
             min={0.4}
             max={1.6}
+            anchor={1}
             detents={SPEED_DETENTS}
             value={speed}
             format={(v) => `${v.toFixed(1)}x`}
@@ -108,6 +111,7 @@ export function AudioControls() {
             min={bpmBase / BPM_SPAN}
             max={bpmBase * BPM_SPAN}
             scale="log"
+            anchor={bpmBase}
             magnets={[bpmBase]}
             value={bpm}
             format={(v) => (detecting ? "· · ·" : `${Math.round(v)} BPM`)}

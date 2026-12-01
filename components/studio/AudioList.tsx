@@ -152,11 +152,12 @@ const AudioRow = memo(function AudioRow({
         <button
           type="button"
           aria-label="Add to timeline"
+          data-selected="true"
           onClick={(e) => {
             e.stopPropagation();
             onAdd(sound.id);
           }}
-          className="flex size-[40px] cursor-pointer items-center justify-center rounded-[34px]"
+          className="btn-surface flex size-[40px] cursor-pointer items-center justify-center rounded-[34px]"
           style={{
             background: "var(--surface-fill-accent)",
             boxShadow: "var(--surface-rim-active)",
