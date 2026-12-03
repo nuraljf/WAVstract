@@ -88,7 +88,7 @@ export function AudioControls() {
         {tab === "volume" && (
           <ValueSlider
             min={100}
-            max={1000}
+            max={500}
             anchor={100}
             value={volume}
             format={(v) => `${Math.round(v)}%`}

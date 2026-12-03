@@ -750,10 +750,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     () => sounds.find((s) => s.id === activeId) ?? null,
     [sounds, activeId],
   );
-  const timelineSound = useMemo(
-    () => sounds.find((s) => s.id === timelineId) ?? null,
-    [sounds, timelineId],
-  );
+  const timelineSound = useMemo(() => {
+    // The timeline always shows the sound that is actually loaded/playing; the
+    // explicit addToTimeline target is only a fallback for when nothing plays.
+    const id = activeId ?? timelineId;
+    return sounds.find((s) => s.id === id) ?? null;
+  }, [sounds, activeId, timelineId]);
 
   // ---- lock screen / media keys (Media Session, WAV-61) ----
   // With background playback live, the OS treats the page as a media app —

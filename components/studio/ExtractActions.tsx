@@ -17,6 +17,7 @@
 // failures are reported to the console and passed back to the caller.
 
 import { useState } from "react";
+import { flushSync } from "react-dom";
 
 type Segment = "extract" | "paste";
 
@@ -45,7 +46,11 @@ export function ExtractActions({
   ];
 
   const handlePaste = async () => {
-    setPressed("paste");
+    // iOS shows its own "Paste" confirmation before readText() resolves. Commit
+    // the selected state to the DOM SYNCHRONOUSLY first (flushSync), otherwise
+    // the accent only lands after the user taps Apple's paste button and the
+    // button looks dead underneath the system prompt.
+    flushSync(() => setPressed("paste"));
     try {
       if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
         throw new Error("Clipboard read is unavailable in this context.");
@@ -54,7 +59,9 @@ export function ExtractActions({
       if (!link) throw new Error("Clipboard is empty.");
       await onImport(link);
     } catch (err) {
-      // no visual state exists for this in the design (295:1485)
+      // dismissed the paste prompt / empty clipboard / unsupported link:
+      // release the selection so the control never stays lit on a no-op
+      setPressed(null);
       console.error("Paste link failed:", err);
     }
   };

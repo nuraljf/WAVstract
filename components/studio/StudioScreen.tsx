@@ -30,7 +30,6 @@ export function StudioScreen() {
     extract,
     importFromLink,
     togglePlay,
-    addToTimeline,
     toggleFavorite,
     renameSound,
     removeSound,
@@ -214,7 +213,6 @@ export function StudioScreen() {
           isPlaying={isPlaying}
           emptyMessage={EMPTY_MESSAGES[page]}
           onPlay={togglePlay}
-          onAdd={addToTimeline}
           onToggleFavorite={toggleFavorite}
           onRename={renameSound}
           onDelete={removeSound}

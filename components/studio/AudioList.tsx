@@ -34,7 +34,6 @@ const AudioRow = memo(function AudioRow({
   playing,
   editing,
   onPlay,
-  onAdd,
   onLongPress,
   onCommitRename,
   onCancelRename,
@@ -44,7 +43,6 @@ const AudioRow = memo(function AudioRow({
   playing: boolean;
   editing: boolean;
   onPlay: (id: string) => void;
-  onAdd: (id: string) => void;
   onLongPress: (id: string, rect: DOMRect) => void;
   onCommitRename: (id: string, name: string) => void;
   onCancelRename: () => void;
@@ -140,7 +138,8 @@ const AudioRow = memo(function AudioRow({
         </p>
       )}
 
-      {/* duration + favorite + add (gap 5, right aligned — 295:1662) */}
+      {/* duration + favorite (gap 5, right aligned — 295:1662). The 40x40 add
+          button was removed: playing a row now loads it into the timeline. */}
       <div className="flex shrink-0 items-center gap-[5px]">
         {sound.favorite && (
           // eslint-disable-next-line @next/next/no-img-element
@@ -149,23 +148,6 @@ const AudioRow = memo(function AudioRow({
         <span className="text-[14px] leading-[18px] text-[var(--text-inactive)]">
           {fmtTime(sound.duration)}
         </span>
-        <button
-          type="button"
-          aria-label="Add to timeline"
-          data-selected="true"
-          onClick={(e) => {
-            e.stopPropagation();
-            onAdd(sound.id);
-          }}
-          className="btn-surface flex size-[40px] cursor-pointer items-center justify-center rounded-[34px]"
-          style={{
-            background: "var(--surface-fill-accent)",
-            boxShadow: "var(--surface-rim-active)",
-          }}
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/ic-plus.svg" alt="" width={20} height={20} />
-        </button>
       </div>
     </div>
   );
@@ -179,7 +161,6 @@ export function AudioList({
   isPlaying = false,
   emptyMessage = "Extract audio from a video to start your library.",
   onPlay,
-  onAdd,
   onToggleFavorite,
   onRename,
   onDelete,
@@ -194,7 +175,6 @@ export function AudioList({
   isPlaying?: boolean;
   emptyMessage?: string;
   onPlay: (id: string) => void;
-  onAdd: (id: string) => void;
   onToggleFavorite?: (id: string) => void;
   onRename?: (id: string, name: string) => void;
   onDelete?: (id: string) => void;
@@ -228,7 +208,6 @@ export function AudioList({
             playing={s.id === activeId && isPlaying}
             editing={editingId === s.id}
             onPlay={onPlay}
-            onAdd={onAdd}
             onLongPress={(id, rect) => setMenu({ id, rect })}
             onCommitRename={(id, name) => {
               setEditingId(null);
