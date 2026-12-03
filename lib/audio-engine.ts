@@ -240,31 +240,13 @@ async function decodeSmart(ctx: AudioContext, data: ArrayBuffer): Promise<AudioB
     head.length >= 8 &&
     head[4] === 0x66 && head[5] === 0x74 && head[6] === 0x79 && head[7] === 0x70; // "ftyp"
   if (mp4ish) {
-    // MP4/M4A: a plain decode is normally all it takes, but Safari's
-    // CoreAudio-backed decoder rejects some AAC files outright — and those then
-    // fell to element playback, where the volume/bass manipulators are dead
-    // (WAV-22/61: an element can't be amplified past 100%). Before giving up,
-    // try the MPEG paths too: plenty of sources labelled mp4 actually carry an
-    // MP3 track, and mpg123 is an independent decoder that ignores whatever
-    // CoreAudio objects to.
-    try {
-      return await decodeAudioData(ctx, data);
-    } catch (err) {
-      const sync = mpegSyncOffset(new Uint8Array(data));
-      if (sync > 0) {
-        try {
-          return await decodeAudioData(ctx, data.slice(sync));
-        } catch {
-          /* not a bare MPEG stream at the start either */
-        }
-      }
-      try {
-        return await decodeWithMpg123(ctx, data);
-      } catch {
-        /* genuinely not decodable here — report the ORIGINAL failure */
-      }
-      throw err;
-    }
+    // MP4/M4A: decodeAudioData is the ONLY correct decoder here. NEVER hand
+    // these bytes to mpg123 as a "fallback": mpg123 is an MPEG-layer-3 decoder
+    // and it will happily "decode" AAC/MP4 payloads into full-scale noise —
+    // that shipped once and every affected sound played as cutting static. A
+    // container Safari rejects stays on the element path (clean audio, no
+    // >100% boost) until the import is transcoded to MP3/WAV upstream.
+    return decodeAudioData(ctx, data);
   }
   if (forceMpg123()) return decodeWithMpg123(ctx, data);
   try {

@@ -97,10 +97,10 @@ export function AudioActions({
     <AnimatePresence>
       {open && anchor && (
         <motion.div key="audio-actions" className="pointer-events-none">
-          {/* scrim — dimmed + blurred, fades up behind the panel */}
+          {/* scrim — dim only, no blur (Jonathan): fades up behind the panel */}
           <motion.div
             className="pointer-events-auto fixed inset-0 z-40"
-            style={{ background: "rgba(0,0,0,0.35)", backdropFilter: "blur(8px)" }}
+            style={{ background: "rgba(0,0,0,0.35)" }}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
