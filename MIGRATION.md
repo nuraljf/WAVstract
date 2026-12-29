@@ -299,8 +299,8 @@ Next.js 16 (App Router, Turbopack) · React 19 · Tailwind v4 · `motion`
     blur resolves, last two characters stagger 1×/2×) and plays on EVERY change
     and on first appearance — including live slider drags (it used to render
     statically while the thumb was held, so the pop was never seen). Timing
-    scales with the gap since the previous change: ≥420ms full recipe (600ms),
-    110–420ms interpolated (shorter travel, less blur, less stagger), <110ms a
+    scales with the gap since the previous change: ≥480ms full recipe (600ms),
+    130–480ms interpolated (shorter travel, less blur, less stagger), <130ms a
     120ms micro-rise "tick" with no blur and no fade-from-zero so digits stay
     legible while scrubbing. A snapshot ref keeps the transition DOM stable
     across re-renders of an unchanged value. The elapsed-time readout now uses

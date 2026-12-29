@@ -12,9 +12,9 @@
 // them every few frames. The timing scales with the gap since the previous
 // change:
 //
-//   gap ≥ 420ms   full recipe (600ms, blur, spring, stagger)
-//   110–420ms     interpolated: shorter move, less blur, less stagger
-//   gap < 110ms   "tick": 120ms micro-rise, NO blur, NO fade-from-zero (digits
+//   gap ≥ 480ms   full recipe (600ms, blur, spring, stagger)
+//   130–480ms     interpolated: shorter move, less blur, less stagger
+//   gap < 130ms   "tick": 120ms micro-rise, NO blur, NO fade-from-zero (digits
 //                 stay legible while scrubbing), old digit is not drawn
 //
 // Same recipe keyframes/tokens, retuned per change through the --digit-* custom
@@ -27,8 +27,8 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 
-const FAST_GAP = 110; // ms — below this the value is being scrubbed
-const SLOW_GAP = 420; // ms — at/above this the full recipe plays
+const FAST_GAP = 130; // ms — below this the value is being scrubbed
+const SLOW_GAP = 480; // ms — at/above this the full recipe plays
 
 const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
