@@ -8,14 +8,16 @@
 //   selected  accent fill #3597e2 + inset rim rgba(176,178,182,.4)
 //   gap     10 between shell / readout / slider
 //
-// The design defines two segments only ("Volume & Bass", "BPM") and no motion,
-// so the state switch is instant — the old sliding pill + crossfade were
-// old-design inventions and are erased. Speed & Pitch is parked (still wired,
+// Motion: Transitions.dev — "Tabs sliding" (one accent pill follows the active
+// segment; it was a hard swap before) and "Icon swap" (selected/unselected
+// icons cross-fade with a scale + blur). Speed & Pitch is parked (still wired,
 // just not in TABS).
 
 import { useState } from "react";
-import { useStudio } from "@/lib/use-studio";
+import { useStudioControls } from "@/lib/use-studio";
 import { ValueSlider } from "./ValueSlider";
+import { IconSwap } from "./IconSwap";
+import { useSlidingPill } from "./useSlidingPill";
 
 type Manipulator = "volume" | "speed" | "bpm";
 
@@ -34,46 +36,58 @@ const TABS: { key: Manipulator; label: string; icon: string; iconOn: string }[] 
 ];
 
 export function AudioControls() {
-  const { activeId, speed, volume, bpm, baseBpm, setSpeed, setVolume, setBpm } = useStudio();
+  const { speed, volume, bpm, baseBpm, detecting, setSpeed, setVolume, setBpm } =
+    useStudioControls();
   const [tab, setTab] = useState<Manipulator>("bpm"); // the state the frame depicts
-  const detecting = activeId !== null && baseBpm === null;
   const bpmBase = baseBpm ?? 120;
+  const { containerRef, pillRef, register } = useSlidingPill(tab);
 
   return (
     <div className="flex w-full flex-col items-center gap-[10px]">
-      {/* 295:925 segmented control */}
+      {/* 295:925 segmented control — sliding pill + icon swap */}
       <div
-        className="flex w-full items-center justify-between rounded-[26px] p-[8px]"
+        ref={containerRef}
+        role="tablist"
+        aria-label="Manipulator"
+        className="relative flex w-full items-center justify-between rounded-[26px] p-[8px]"
         style={{ background: "var(--surface-fill)", boxShadow: "var(--surface-rim)" }}
       >
+        <span
+          ref={pillRef}
+          aria-hidden
+          className="t-tabs-pill"
+          style={{
+            top: 8,
+            height: 41,
+            borderRadius: 26,
+            background: "var(--surface-fill-accent)",
+            boxShadow: "var(--surface-rim-active)",
+          }}
+        />
         {TABS.map(({ key, label, icon, iconOn }) => {
           const selected = tab === key;
           return (
             <button
               key={key}
+              ref={register(key)}
               type="button"
               role="tab"
               aria-selected={selected}
               data-selected={selected ? "true" : undefined}
               onClick={() => setTab(key)}
-              className="btn-surface relative flex h-[41px] w-[160px] cursor-pointer items-center justify-center gap-[5px] rounded-[26px]"
+              className="btn-surface relative z-[1] flex h-[41px] w-[160px] cursor-pointer items-center justify-center gap-[5px] rounded-[26px]"
             >
-              {selected && (
-                <span
-                  className="absolute inset-0 rounded-[26px]"
-                  style={{
-                    background: "var(--surface-fill-accent)",
-                    boxShadow: "var(--surface-rim-active)",
-                  }}
-                />
-              )}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={selected ? iconOn : icon}
-                alt=""
-                width={20}
-                height={20}
-                className="relative shrink-0"
+              <IconSwap
+                state={selected ? "b" : "a"}
+                size={20}
+                a={
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={icon} alt="" width={20} height={20} draggable={false} />
+                }
+                b={
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={iconOn} alt="" width={20} height={20} draggable={false} />
+                }
               />
               <span className="relative text-[16px] leading-[21px] whitespace-nowrap text-[var(--text-light)]">
                 {label}

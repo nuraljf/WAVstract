@@ -6,7 +6,7 @@
 // frame is driven by the `positionMV` MotionValue — no React renders while the
 // audio plays.
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   motion,
   useMotionValue,
@@ -15,6 +15,8 @@ import {
   type MotionValue,
 } from "motion/react";
 import { Waveform } from "./Waveform";
+import { MorphPlayPause } from "./MorphPlayPause";
+import { NumberSubtle } from "./NumberSubtle";
 import { fmtTime } from "@/lib/use-studio";
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
@@ -29,7 +31,6 @@ const STRIP_LABELS = 8;
 export type TimelineProps = {
   soundId?: string | null;
   peaks?: number[];
-  position?: number;
   positionMV: MotionValue<number>;
   duration?: number;
   isPlaying?: boolean;
@@ -40,7 +41,6 @@ export type TimelineProps = {
 export function Timeline({
   soundId,
   peaks,
-  position = 0,
   positionMV,
   duration = 0,
   isPlaying = false,
@@ -55,14 +55,25 @@ export function Timeline({
   const frac = useMotionValue(0);
   const scrubbing = useRef(false);
   const visRef = useRef<HTMLDivElement | null>(null);
+  // Elapsed text re-renders ONLY when the displayed second changes (and only
+  // this card re-renders — the provider no longer publishes 1 Hz position state).
+  const [elapsed, setElapsed] = useState(0);
+  const lastSecRef = useRef(-1);
 
   useMotionValueEvent(positionMV, "change", (p) => {
-    if (!scrubbing.current) frac.set(duration > 0 ? clamp01(p / duration) : 0);
+    if (!scrubbing.current && duration > 0) frac.set(clamp01(p / duration));
+    const sec = Math.floor(p);
+    if (sec !== lastSecRef.current) {
+      lastSecRef.current = sec;
+      setElapsed(sec);
+    }
   });
 
-  // On a sound switch, seat the fraction at the current position immediately.
+  // On a sound switch, seat the fraction + readout immediately.
   useEffect(() => {
-    if (!scrubbing.current) frac.set(duration > 0 ? clamp01(position / duration) : 0);
+    if (!scrubbing.current) frac.set(0);
+    lastSecRef.current = 0;
+    setElapsed(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [soundId]);
 
@@ -152,20 +163,19 @@ export function Timeline({
           <button
             type="button"
             onClick={onPlay}
-            aria-label="Play"
+            aria-label={isPlaying ? "Pause" : "Play"}
             data-selected="true"
-            className="btn-surface flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[34px]"
+            className="btn-surface btn-surface--icon flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[34px]"
             style={{
               background: "var(--surface-fill-accent)",
               boxShadow: "var(--surface-rim-active)",
             }}
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/ic-play.svg" alt="" width={20} height={20} />
+            <MorphPlayPause playing={isPlaying} size={20} />
           </button>
 
           <p className="flex items-baseline text-[16px] leading-[21px] whitespace-nowrap text-[var(--text-light)]">
-            <span>{fmtTime(position)}</span>
+            <NumberSubtle value={elapsed} format={fmtTime} />
             <span className="text-[var(--text-inactive)]">&nbsp;/ {fmtTime(duration)}</span>
           </p>
         </div>

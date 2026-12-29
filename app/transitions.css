@@ -1,0 +1,308 @@
+/* ────────────────────────────────────────────────────────────────────────────
+   Transitions.dev recipes used by the studio.
+   Every animation in the app comes from https://transitions.dev/library.html —
+   these blocks are the library's own CSS (namespaced classes + motion tokens +
+   reduced-motion guards), retuned only where noted. Imported by globals.css.
+   ──────────────────────────────────────────────────────────────────────────── */
+
+/* ── Icon swap (scale + blur) ─────────────────────────────────────────────
+   Selected/unselected tab + filter + play/pause icons cross-fade in place. */
+:root {
+  --icon-swap-dur: 250ms;
+  --icon-swap-blur: 2px;
+  --icon-swap-start-scale: 0.25;
+  --icon-swap-ease: ease-in-out;
+}
+.t-icon-swap {
+  position: relative;
+  display: inline-grid;
+}
+.t-icon-swap .t-icon {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--icon-swap-dur) var(--icon-swap-ease),
+    filter var(--icon-swap-dur) var(--icon-swap-ease),
+    transform var(--icon-swap-dur) var(--icon-swap-ease);
+}
+.t-icon-swap[data-state="a"] .t-icon[data-icon="a"],
+.t-icon-swap[data-state="b"] .t-icon[data-icon="b"] {
+  opacity: 1;
+  filter: blur(0);
+  transform: scale(1);
+}
+.t-icon-swap[data-state="a"] .t-icon[data-icon="b"],
+.t-icon-swap[data-state="b"] .t-icon[data-icon="a"] {
+  opacity: 0;
+  filter: blur(var(--icon-swap-blur));
+  transform: scale(var(--icon-swap-start-scale));
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-icon-swap .t-icon { transition: none !important; }
+}
+
+/* ── Tabs sliding (pill follows the active tab) ───────────────────────────
+   Segmented controls (manipulators, extract/paste) and the library filter
+   nest. The pill's transform + width are written inline from the active
+   button's offsetLeft / offsetWidth. */
+:root {
+  --tabs-dur: 250ms;
+  --tabs-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t-tabs-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 0;
+  width: 0;
+  transform: translateX(0);
+  transition:
+    transform var(--tabs-dur) var(--tabs-ease),
+    width var(--tabs-dur) var(--tabs-ease),
+    opacity var(--tabs-dur) var(--tabs-ease);
+  will-change: transform, width;
+  z-index: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-tabs-pill { transition: none !important; }
+}
+
+/* ── Like button (heart fills + bursts particles) ─────────────────────────
+   Row favourite heart: the heart springs on pop-in and flings 8 dots. The
+   library's default #f40051 is retuned to the app's --danger. */
+:root {
+  --like-color: var(--danger);
+  --like-fill: 150ms;
+  --like-pop: 350ms;
+  --like-pop-ease: cubic-bezier(0.34, 1.96, 0.64, 1);
+  --like-particle-dur: 600ms;
+  --like-particle-dist: 20px;
+  --like-particle-size: 2.5px;
+  --like-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t-like-heart {
+  color: currentColor;
+  transition: color var(--like-fill) var(--like-ease);
+}
+.t-like-heart path {
+  fill: transparent;
+  stroke: currentColor;
+  transition:
+    fill var(--like-fill) var(--like-ease),
+    stroke var(--like-fill) var(--like-ease);
+}
+.t-like[data-liked="true"] .t-like-heart { color: var(--like-color); }
+.t-like[data-liked="true"] .t-like-heart path { fill: currentColor; }
+/* Pop scale lives on an HTML wrapper, never the <svg> itself. */
+.t-like[data-liked="true"] .t-like-icon { animation: t-like-pop var(--like-pop) var(--like-pop-ease); }
+@keyframes t-like-pop {
+  0% { transform: scale(1); }
+  30% { transform: scale(0.82); }
+  100% { transform: scale(1); }
+}
+.t-like-particles {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  color: var(--like-color);
+}
+.t-like-particles i {
+  position: absolute;
+  left: calc(var(--like-particle-size) * var(--psize, 1) / -2);
+  top: calc(var(--like-particle-size) * var(--psize, 1) / -2);
+  width: calc(var(--like-particle-size) * var(--psize, 1));
+  height: calc(var(--like-particle-size) * var(--psize, 1));
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+}
+@keyframes t-like-burst {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+  20% { opacity: 1; transform: translate(calc(var(--px) * 0.25), calc(var(--py) * 0.25)) scale(1); }
+  100% { opacity: 0; transform: translate(var(--px), var(--py)) scale(var(--p-end-scale, 0.6)); }
+}
+.t-like.is-bursting .t-like-particles i {
+  animation: t-like-burst var(--pdur, var(--like-particle-dur)) ease-out var(--pdelay, 0ms) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-like-icon,
+  .t-like-particles i { animation: none !important; }
+}
+
+/* ── Skeleton loader and reveal (pending rows / lazy covers) ───────────────
+   Skeleton pulses, then skeleton and content cross-fade + cross-blur. */
+:root {
+  --pulse-dur: 1000ms;
+  --pulse-count: infinite;
+  --pulse-min: 0.5;
+  --reveal-dur: 400ms;
+  --reveal-blur: 2px;
+  --reveal-ease: ease-in-out;
+}
+.t-skel { position: relative; }
+.t-skel-skeleton,
+.t-skel-content {
+  position: absolute;
+  inset: 0;
+}
+.t-skel-skeleton {
+  z-index: 1;
+  opacity: 1;
+  filter: blur(0);
+  transition:
+    opacity var(--reveal-dur) var(--reveal-ease),
+    filter var(--reveal-dur) var(--reveal-ease);
+}
+.t-skel-content {
+  z-index: 2;
+  opacity: 0;
+  filter: blur(var(--reveal-blur));
+  transition:
+    opacity var(--reveal-dur) var(--reveal-ease),
+    filter var(--reveal-dur) var(--reveal-ease);
+}
+.t-skel.is-revealed .t-skel-skeleton {
+  opacity: 0;
+  filter: blur(var(--reveal-blur));
+}
+.t-skel.is-revealed .t-skel-content {
+  opacity: 1;
+  filter: blur(0);
+}
+.t-skel.is-resetting .t-skel-skeleton,
+.t-skel.is-resetting .t-skel-content { transition: none !important; }
+.t-skel-skeleton.is-pulsing > * {
+  animation: t-skel-pulse var(--pulse-dur) ease-in-out var(--pulse-count);
+}
+@keyframes t-skel-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: var(--pulse-min); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-skel-skeleton,
+  .t-skel-content { transition: none !important; }
+  .t-skel-skeleton.is-pulsing > * { animation: none !important; }
+}
+
+/* ── Spinner (pending import indicator) ──────────────────────────────────── */
+:root {
+  --spinner-cycle: 700ms;
+  --spinner-arc: 28;
+  --spinner-in-dur: 150ms;
+  --spinner-out-dur: 100ms;
+  --spinner-scale-from: 0.8;
+  --spinner-ease: ease-out;
+}
+.t-spinner {
+  display: inline-grid;
+  place-items: center;
+  transition:
+    opacity var(--spinner-in-dur) var(--spinner-ease),
+    scale var(--spinner-in-dur) var(--spinner-ease);
+}
+.t-spinner[data-state="hidden"] {
+  opacity: 0;
+  scale: var(--spinner-scale-from);
+  transition-duration: var(--spinner-out-dur);
+}
+.t-spinner svg {
+  display: block;
+  animation: t-spinner-spin var(--spinner-cycle) linear infinite;
+}
+.t-spinner-track { stroke: currentColor; stroke-opacity: 0.15; }
+.t-spinner-arc {
+  stroke: currentColor;
+  stroke-dasharray: var(--spinner-arc) 100;
+}
+@keyframes t-spinner-spin { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .t-spinner,
+  .t-spinner[data-state="hidden"] { scale: 1; transition-property: opacity; }
+}
+
+/* ── Number subtle change (elapsed time readout) ───────────────────────────
+   Only the digits that change cross-fade in place, shifting up on rise and
+   down on fall — used where the number updates every second. */
+:root {
+  --subtle-dur: 455ms;
+  --subtle-distance: 0.14em;
+  --subtle-blur: 0.042em;
+  --subtle-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t-subtle-number {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+.t-subtle-slot { position: relative; display: inline-block; }
+.t-subtle-new { display: inline-block; }
+.t-subtle-old { position: absolute; inset: 0; text-align: center; pointer-events: none; }
+.t-subtle-number.is-animating .t-subtle-new {
+  animation: t-subtle-in var(--subtle-dur) var(--subtle-ease) both;
+}
+.t-subtle-number.is-animating .t-subtle-old {
+  animation: t-subtle-out var(--subtle-dur) var(--subtle-ease) both;
+}
+@keyframes t-subtle-in {
+  from {
+    transform: translateY(calc(var(--subtle-distance) * var(--subtle-dir, 1)));
+    opacity: 0;
+    filter: blur(var(--subtle-blur));
+  }
+}
+@keyframes t-subtle-out {
+  to {
+    transform: translateY(calc(var(--subtle-distance) * var(--subtle-dir, 1) * -1));
+    opacity: 0;
+    filter: blur(var(--subtle-blur));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-subtle-number .t-subtle-new { animation: none !important; }
+  .t-subtle-number .t-subtle-old { display: none; }
+}
+
+/* ── Page side-by-side, enter half (table/category switching) ──────────────
+   The outgoing table is replaced instantly (windowing keeps one table live);
+   the incoming table slides in from the direction of travel with a fade and
+   a 3px cross-blur, on the library's 250ms clock. */
+:root {
+  --page-slide-dur: 250ms;
+  --page-fade-dur: 250ms;
+  --page-slide-distance: 8px;
+  --page-blur: 3px;
+  --page-slide-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t-page-enter {
+  animation:
+    t-page-in var(--page-slide-dur) var(--page-slide-ease) both,
+    t-page-fade var(--page-fade-dur) var(--page-slide-ease) both;
+  will-change: opacity, transform, filter;
+}
+@keyframes t-page-in {
+  from {
+    transform: translateX(calc(var(--page-enter-x, 0px) * var(--page-slide-distance)));
+    filter: blur(var(--page-blur));
+  }
+  to {
+    transform: translateX(0);
+    filter: blur(0);
+  }
+}
+@keyframes t-page-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-page-enter { animation: none !important; }
+}
+
+/* ── Focus ring (keyboard navigation only, no fade) ───────────────────────── */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+button:focus:not(:focus-visible) { outline: none; }

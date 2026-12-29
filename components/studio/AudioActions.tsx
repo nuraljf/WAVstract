@@ -9,22 +9,26 @@
 //     Favorite ic-heart-outline.svg 13.34x12.33  label text/light-inactive #acacad
 //     Delete   ic-trash.svg         12.67x13.5   label text/dark-error     #9f2122
 //
-// Button states come from the library's own rules: hover/press = the 114:271
-// treatment (interactive/dark fill + inset 0 0 2px 0 rgba(112,114,117,.4)), and
-// the dark-2 + light-rim pair the design shows on Rename is the SELECTED state,
-// which a menu row only takes while it is being pressed.
+// Motion: Transitions.dev — "Menu dropdown" (origin-aware open/close).
+// The panel grows out of the corner nearest its row (scale 0.97 → 1 + opacity,
+// 250ms open / 150ms close, cubic-bezier(0.22,1,0.36,1)); the dim scrim fades
+// on the same clock. NOT AnimatePresence: the old version left an INVISIBLE
+// scrim + panel in the DOM after the first close (nested exit animations never
+// resolved, so the subtree never unmounted). That invisible full-screen layer
+// swallowed every later tap — long-presses stopped opening the menu and
+// rows/buttons stopped responding until reload. This version keeps its own
+// mount lifecycle and unmounts after the close duration, guaranteed.
 //
-// Motion is the original menu's, unchanged: a dimmed, blurred scrim fades up,
-// the panel blooms out of the row's edge (scale + de-blur on the .bouncy spring,
-// origin on the corner nearest the row) and the rows stagger in.
+// A long-press opens the menu while the finger is STILL DOWN; the click that
+// ends that press must not close it, so scrim clicks are ignored briefly.
 
-import { AnimatePresence, motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { SPRING } from "./motion";
 
 const PANEL_W = 126.955;
 const PANEL_H = 165; // 10 + 45 + 5 + 45 + 5 + 45 + 10
 const GAP = 8; // row ↔ panel
+const CLOSE_MS = 170; // --dropdown-close-dur (150ms) + slack
 
 export type AudioAction = "rename" | "favorite" | "delete";
 
@@ -47,6 +51,69 @@ export function AudioActions({
   onRename,
   onDelete,
 }: AudioActionsProps) {
+  // inDom keeps the panel mounted through its close transition; shown drives
+  // the .is-open class (and only becomes true after the closed frame painted).
+  const [inDom, setInDom] = useState(false);
+  const [shown, setShown] = useState(false);
+  const openedAt = useRef(0);
+  const hideTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    const clearHide = () => {
+      if (hideTimer.current != null) {
+        window.clearTimeout(hideTimer.current);
+        hideTimer.current = null;
+      }
+    };
+    if (open && anchor) {
+      clearHide();
+      openedAt.current = performance.now();
+      setInDom(true);
+      setShown(false);
+      // Let the closed frame paint, then open the transition. Double-rAF is the
+      // recipe; the timeout is a safety net for throttled/background tabs where
+      // rAF can be parked for a second.
+      let raf2 = 0;
+      let opened = false;
+      const openNow = () => {
+        if (opened) return;
+        opened = true;
+        setShown(true);
+      };
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(openNow);
+      });
+      const fallback = window.setTimeout(openNow, 64);
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+        window.clearTimeout(fallback);
+      };
+    }
+    setShown(false);
+    clearHide();
+    hideTimer.current = window.setTimeout(() => {
+      hideTimer.current = null;
+      setInDom(false);
+    }, CLOSE_MS);
+    return clearHide;
+  }, [open, anchor]);
+
+  // The list scrolls under the panel → close it so it never floats away from
+  // its row (capture catches the scroller's own scroll event).
+  useEffect(() => {
+    if (!open) return;
+    const close = () => onClose();
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open, onClose]);
+
+  if (!inDom || !anchor || typeof document === "undefined") return null;
+
   const rows: {
     key: AudioAction;
     label: string;
@@ -67,8 +134,8 @@ export function AudioActions({
     },
     {
       key: "favorite",
-      label: "Favorite",
-      icon: "/icons/ic-heart-outline.svg",
+      label: favorited ? "Unfavorite" : "Favorite",
+      icon: favorited ? "/icons/ic-heart-filled.svg" : "/icons/ic-heart-outline.svg",
       iw: 13.3405,
       ih: 12.3334,
       color: "var(--text-inactive)",
@@ -86,73 +153,59 @@ export function AudioActions({
   ];
 
   // right-aligned to the row, below it unless that would leave the viewport
-  const right = anchor
-    ? Math.max(8, Math.min(window.innerWidth - PANEL_W - 8, anchor.right - PANEL_W))
-    : 0;
-  const below = anchor ? anchor.bottom + GAP : 0;
-  const flipped = anchor ? below + PANEL_H > window.innerHeight - 8 : false;
-  const top = anchor ? (flipped ? anchor.top - GAP - PANEL_H : below) : 0;
+  const right = Math.max(8, Math.min(window.innerWidth - PANEL_W - 8, anchor.right - PANEL_W));
+  const below = anchor.bottom + GAP;
+  const flipped = below + PANEL_H > window.innerHeight - 8;
+  const top = flipped ? anchor.top - GAP - PANEL_H : below;
 
-  return (
-    <AnimatePresence>
-      {open && anchor && (
-        <motion.div key="audio-actions" className="pointer-events-none">
-          {/* scrim — dim only, no blur (Jonathan): fades up behind the panel */}
-          <motion.div
-            className="pointer-events-auto fixed inset-0 z-40"
-            style={{ background: "rgba(0,0,0,0.35)" }}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            onClick={onClose}
-            onContextMenu={onClose}
-          />
-          {createPortal(
-            <motion.div
-              role="menu"
-              aria-label="Audio actions"
-              data-favorited={favorited ? "true" : undefined}
-              className="fixed z-50 flex flex-col items-start justify-center gap-[5px] overflow-clip rounded-[26px] p-[10px]"
-              style={{
-                left: right,
-                top,
-                width: PANEL_W,
-                background: "var(--surface-fill)",
-                boxShadow: "var(--surface-rim)",
-                transformOrigin: flipped ? "top right" : "bottom right",
-              }}
-              initial={{ opacity: 0, scale: 0.9, filter: "blur(10px)" }}
-              animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-              exit={{ opacity: 0, scale: 0.94, filter: "blur(6px)" }}
-              transition={SPRING.bouncy}
-            >
-              {rows.map(({ key, label, icon, iw, ih, color, onClick }, i) => (
-                <motion.button
-                  key={key}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onClick();
-                    onClose();
-                  }}
-                  className="btn-surface flex h-[45px] w-full cursor-pointer items-center gap-[5px] overflow-clip rounded-[20px] px-[14px] py-[12px]"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ ...SPRING.snappy, delay: 0.05 + i * 0.04 }}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={icon} alt="" width={iw} height={ih} className="shrink-0" />
-                  <span className="text-[16px] leading-[21px] whitespace-nowrap" style={{ color }}>
-                    {label}
-                  </span>
-                </motion.button>
-              ))}
-            </motion.div>,
-            document.body,
-          )}
-        </motion.div>
-      )}
-    </AnimatePresence>
+  const closeFromScrim = () => {
+    if (performance.now() - openedAt.current < 260) return;
+    onClose();
+  };
+
+  return createPortal(
+    <>
+      {/* scrim — dim only, no blur; fades on the dropdown clock */}
+      <div
+        className={`t-menu-scrim ${shown ? "is-open" : ""} fixed inset-0 z-40`}
+        style={{ background: "rgba(0,0,0,0.35)" }}
+        onClick={closeFromScrim}
+        onContextMenu={closeFromScrim}
+      />
+      <div
+        role="menu"
+        aria-label="Audio actions"
+        data-favorited={favorited ? "true" : undefined}
+        data-origin={flipped ? "bottom-right" : "top-right"}
+        className={`t-dropdown ${shown ? "is-open" : "is-closing"} fixed z-50 flex flex-col items-start justify-center gap-[5px] overflow-clip rounded-[26px] p-[10px]`}
+        style={{
+          left: right,
+          top,
+          width: PANEL_W,
+          background: "var(--surface-fill)",
+          boxShadow: "var(--surface-rim)",
+        }}
+      >
+        {rows.map(({ key, label, icon, iw, ih, color, onClick }) => (
+          <button
+            key={key}
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClick();
+              onClose();
+            }}
+            className="btn-surface t-press flex h-[45px] w-full cursor-pointer items-center gap-[5px] overflow-clip rounded-[20px] px-[14px] py-[12px]"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={icon} alt="" width={iw} height={ih} className="shrink-0" draggable={false} />
+            <span className="text-[16px] leading-[21px] whitespace-nowrap" style={{ color }}>
+              {label}
+            </span>
+          </button>
+        ))}
+      </div>
+    </>,
+    document.body,
   );
 }

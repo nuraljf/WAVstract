@@ -14,10 +14,13 @@
 // the lane's rounded end — that is the "thumb not centred" bug: the old build
 // inset it by an extra 1px and clipped the ring with overflow-hidden.
 //
-// The design defines no motion for this slider, so nothing animates: the ring
-// follows the pointer exactly.
+// Motion: Transitions.dev "Number pop-in" for the readout (retuned tokens in
+// PopText) — triggered on discrete value changes, switched OFF while the thumb
+// is held (the digits stay put under the finger; a pop per pointermove would
+// flicker). The ring itself follows the pointer exactly.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { PopText } from "./PopText";
 
 const LANE_H = 25; // 295:1284 height
 const RING = 25; // 295:1295 track circle
@@ -59,6 +62,7 @@ export function ValueSlider({
   const laneRef = useRef<HTMLDivElement | null>(null);
   const [laneW, setLaneW] = useState(0);
   const draggingRef = useRef(false);
+  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     const el = laneRef.current;
@@ -124,6 +128,7 @@ export function ValueSlider({
 
   const onPointerDown = (e: React.PointerEvent) => {
     draggingRef.current = true;
+    setDragging(true);
     try {
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     } catch {
@@ -136,6 +141,27 @@ export function ValueSlider({
   };
   const endDrag = () => {
     draggingRef.current = false;
+    setDragging(false);
+  };
+
+  // Keyboard: arrow keys step through the detents (or 2% of the lane).
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
+    e.preventDefault();
+    let next = value;
+    if (e.key === "Home") next = min;
+    else if (e.key === "End") next = max;
+    else if (detents && detents.length > 0) {
+      const dir = e.key === "ArrowRight" ? 1 : -1;
+      const idx = detents.findIndex((d) => d >= value - 1e-6);
+      const cur = idx === -1 ? detents.length - 1 : idx;
+      const near = Math.abs(detents[cur] - value) < Math.abs((detents[Math.max(0, cur - 1)] ?? detents[cur]) - value) ? cur : Math.max(0, cur - 1);
+      next = detents[Math.min(detents.length - 1, Math.max(0, near + dir))];
+    } else {
+      const step = (max - min) * 0.02;
+      next = Math.min(max, Math.max(min, value + (e.key === "ArrowRight" ? step : -step)));
+    }
+    if (Math.abs(next - value) > 1e-9) onChange(next);
   };
 
   const center = laneW > 0 ? centerFor(value) : 0;
@@ -149,14 +175,26 @@ export function ValueSlider({
 
   return (
     <div className="flex w-full flex-col items-center gap-[10px]">
-      {/* readout — 295:1363 "120 BPM": 20px/26 SemiBold, text/primary, static */}
-      <p className="text-[20px] leading-[26px] font-semibold whitespace-nowrap text-white">
-        {format(value)}
-      </p>
+      {/* readout — 295:1363 "120 BPM": 20px/26 SemiBold, text/primary.
+          Digits pop in (Transitions.dev number pop-in) when the value changes
+          discretely; while the thumb is HELD the digits render statically. */}
+      <div className="text-[20px] leading-[26px] font-semibold whitespace-nowrap text-white">
+        <PopText animate={!dragging} className="text-[20px] leading-[26px] font-semibold text-white">
+          {format(value)}
+        </PopText>
+      </div>
 
       {/* lane + anchored track + ring thumb */}
       <div
         ref={laneRef}
+        role="slider"
+        tabIndex={0}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={value}
+        aria-valuetext={format(value)}
+        aria-label="Value"
+        onKeyDown={onKeyDown}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}

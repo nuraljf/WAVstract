@@ -1,28 +1,23 @@
 "use client";
 
 // Studio state — holds the extracted sounds and drives the single shared audio
-// Player. Components read from here via useStudio().
+// Player. Components read from here via useStudio() / useStudioControls().
 //
 // Ported from the Expo app's src/lib/use-studio.tsx. The audio logic is kept
-// IDENTICAL; the only structural change for the web rewrite is the per-frame
-// playback head:
-//
-//   Expo : positionSV — a react-native-reanimated SharedValue<number>
-//   Next : positionMV — a Framer Motion MotionValue<number>
-//
-// Both update every animation frame WITHOUT a React render (the Timeline reads
-// the MotionValue directly to move the playhead / progress fill), while the
-// `position` React state updates only when the displayed second changes (~1 Hz)
-// to drive the mm:ss text.
+// IDENTICAL; the structural changes for the web rewrite are:
+//   • positionMV — a Framer Motion MotionValue updated every frame WITHOUT a
+//     React render (Timeline draws the playhead / progress off it).
+//   • SPLIT CONTEXTS — library/playback state (useStudio) is separate from the
+//     manipulator values (useStudioControls) and toasts (useStudioToast), so
+//     dragging a slider re-renders only the controls, never the 1000-row table.
 //
 // Cloud sync (Supabase, WAV-27) is LIVE in this build: extracts upload in the
-// background, the library hydrates from the `sounds` table on load, and
-// favorite/rename/delete write through. Audio bytes PREFETCH in the background
-// right after the library loads (blob → sourceFromBlob, two at a time), so
-// pressing a row plays instantly; a press that beats its prefetch is queued
-// and fires the moment the bytes land. Everything degrades to guest/in-memory
-// when the NEXT_PUBLIC_SUPABASE_* env vars are absent. Durable local
-// persistence (IndexedDB) and link extraction (yt-dlp) remain later phases.
+// background, the library hydrates from the `sounds` table on load (metadata
+// only — covers/peaks load lazily for visible rows), and favorite/rename/delete
+// write through. Audio bytes PREFETCH for the rows on screen (two at a time),
+// press-early hydrates immediately, and downloads are cached (memory + Cache
+// Storage) so re-playing a sound never re-downloads it. Everything degrades to
+// guest/in-memory when the NEXT_PUBLIC_SUPABASE_* env vars are absent.
 
 import React, {
   createContext,
@@ -42,6 +37,7 @@ import {
   releaseAnalysis,
   sourceFromBlob,
   syntheticPeaks,
+  type Extracted,
   type PlayableSource,
 } from "./audio-engine";
 import { detectBpm } from "./bpm";
@@ -49,12 +45,13 @@ import {
   cloudEnabled,
   deleteSound as cloudDelete,
   downloadSound as cloudDownload,
+  getSoundDetails,
   listSounds as cloudList,
   renameSound as cloudRename,
   reportDecodeFailure,
   setFavorite as cloudSetFavorite,
   uploadSound as cloudUpload,
-  type CloudSound,
+  type CloudSoundMeta,
   type SoundOrigin,
 } from "./cloud";
 
@@ -65,29 +62,33 @@ export type Sound = {
   name: string;
   peaks: number[];
   duration: number;
-  cover: string | null; // data URL (video first frame) or null → music glyph
-  favorite: boolean; // heart action (filter-to-favorites, a later feature)
+  cover: string | null; // data URL / public URL, or null → music glyph
+  favorite: boolean;
   source: PlayableSource | null; // null → cloud row not downloaded on this device yet
   remote: { id: string; filePath: string; mime: string | null } | null; // cloud row
   origin: SoundOrigin; // 'local' extract or 'tiktok' import — the section split
+  pending?: boolean; // optimistic row for an extract/import still in flight
 };
 
+export type ToastKind = "error" | "success" | "info";
+export type StudioToast = { id: number; message: string; kind: ToastKind };
+
 const DEFAULT_SPEED = 1.0;
+// One shared placeholder waveform — rows without real peaks all point at it,
+// so a 1300-row library allocates ONE 90-number array instead of 1300.
+const PLACEHOLDER_PEAKS = syntheticPeaks(90);
 
 type StudioState = {
   sounds: Sound[];
   activeId: string | null;
   timelineId: string | null;
   isPlaying: boolean;
-  position: number; // seconds, React state (~1 Hz) — drives mm:ss text
   positionMV: MotionValue<number>; // seconds, per-frame — drives playhead/fill
-  speed: number; // 0.4–1.6x
-  volume: number; // 100–1000 (%)
-  bpm: number; // current tempo target (BPM slider)
-  baseBpm: number | null; // the ACTIVE track's detected tempo; null → detecting
   supported: boolean;
   timelineSound: Sound | null;
   activeSound: Sound | null;
+  /** Bumps whenever a new row is prepended — StudioScreen reveals the table top. */
+  importSeq: number;
   extract: () => void;
   importFromLink: (link: string) => Promise<void>;
   togglePlay: (id: string, keepPosition?: boolean) => void;
@@ -96,12 +97,34 @@ type StudioState = {
   toggleFavorite: (id: string) => void;
   renameSound: (id: string, name: string) => void;
   seek: (t: number) => void;
+  /** Lazy cover/peaks for the rows currently on screen. */
+  requestDetails: (ids: string[]) => void;
+  /** Prefetch audio for the rows currently on screen (two at a time). */
+  warmVisible: (ids: string[]) => void;
+  /** The row most recently favorited — its heart plays the like-button burst. */
+  lastFavoritedId: string | null;
+};
+
+type StudioControls = {
+  speed: number; // 0.4–1.6x
+  volume: number; // 100–1000 (%)
+  bpm: number; // current tempo target (BPM slider)
+  baseBpm: number | null; // the ACTIVE track's detected tempo; null → detecting
+  detecting: boolean; // a track is active and its tempo is still being detected
   setSpeed: (v: number) => void;
   setVolume: (pct: number) => void;
   setBpm: (v: number) => void;
 };
 
+type StudioToastApi = {
+  toast: StudioToast | null;
+  notify: (message: string, kind?: ToastKind) => void;
+  dismiss: () => void;
+};
+
 const StudioContext = createContext<StudioState | null>(null);
+const StudioControlsContext = createContext<StudioControls | null>(null);
+const StudioToastContext = createContext<StudioToastApi | null>(null);
 
 let idCounter = 0;
 const nextId = () => `snd_${idCounter++}_${Math.round(performance.now())}`;
@@ -112,24 +135,33 @@ const DEFAULT_BPM = 120;
 // Detection results per sound id — replaying a sound never re-analyzes.
 const bpmCache = new Map<string, number | null>();
 
-// A library row as it arrives from the cloud: metadata only, no audio bytes.
-// `source` stays null until the first play downloads + decodes the file.
-function soundFromCloud(row: CloudSound): Sound {
+// A library row as it arrives from the cloud: metadata only — no cover, no
+// peaks (both are fetched lazily for visible rows by requestDetails).
+function soundFromCloud(meta: CloudSoundMeta): Sound {
   return {
-    id: row.id,
-    name: row.name,
-    peaks: Array.isArray(row.peaks) && row.peaks.length > 0 ? row.peaks : syntheticPeaks(90),
-    duration: row.duration,
-    cover: row.cover,
-    favorite: row.favorite,
+    id: meta.id,
+    name: meta.name,
+    peaks: PLACEHOLDER_PEAKS,
+    duration: meta.duration,
+    cover: null,
+    favorite: meta.favorite,
     source: null,
-    remote: { id: row.id, filePath: row.file_path, mime: row.mime },
-    origin: row.origin === "tiktok" ? "tiktok" : "local",
+    remote: { id: meta.id, filePath: meta.file_path, mime: meta.mime },
+    origin: meta.origin === "tiktok" ? "tiktok" : "local",
   };
 }
 
 function baseName(filename: string): string {
   return filename.replace(/\.[^./\\]+$/, "");
+}
+
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve((fr.result as string) ?? null);
+    fr.onerror = () => resolve(null);
+    fr.readAsDataURL(blob);
+  });
 }
 
 // iOS Safari can garbage-collect a detached <input type=file> while the picker
@@ -143,11 +175,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [timelineId, setTimelineId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [position, setPosition] = useState(0);
+  const [position, setPosition] = useState(0); // internal — Media Session only
   const [speed, setSpeedState] = useState(DEFAULT_SPEED);
   const [volume, setVolumeState] = useState(100);
   const [bpm, setBpmState] = useState(DEFAULT_BPM);
   const [baseBpm, setBaseBpm] = useState<number | null>(null);
+  const [importSeq, setImportSeq] = useState(0);
+  const [lastFavoritedId, setLastFavoritedId] = useState<string | null>(null);
+  const [toast, setToast] = useState<StudioToast | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const baseBpmRef = useRef<number | null>(null);
   baseBpmRef.current = baseBpm;
 
@@ -168,10 +204,29 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     setSounds((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   }, []);
 
+  // Forward ref so the library-load effect (declared before requestDetails)
+  // can ask for the first screenful's details.
+  const requestDetailsRef = useRef<(ids: string[]) => void>(() => {});
+
+  // ---- toasts ----
+  const dismiss = useCallback(() => setToast(null), []);
+  const notify = useCallback((message: string, kind: ToastKind = "info") => {
+    setToast({ id: Date.now(), message, kind });
+    if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+    },
+    [],
+  );
+
   // ---- cloud hydration (WAV-27) ----
-  // Load the library metadata once on mount — rows appear immediately with
-  // their stored waveform/cover; the audio bytes download on first play.
-  // Anything extracted before the fetch lands stays on top (dedup by cloud id).
+  // Load the library METADATA once on mount — rows paint immediately; covers
+  // and peaks arrive lazily for the visible window; audio bytes download on
+  // demand (warm on screen, or immediately on press). Anything extracted before
+  // the fetch lands stays on top (dedup by cloud id).
   useEffect(() => {
     if (!cloudEnabled) return;
     let cancelled = false;
@@ -182,15 +237,95 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           const known = new Set(prev.map((s) => s.remote?.id ?? s.id));
           return [...prev, ...rows.filter((r) => !known.has(r.id)).map(soundFromCloud)];
         });
+        // Fetch the first screenful's covers/peaks immediately — the visible
+        // window's own request is debounced, this beats it by ~120ms.
+        requestDetailsRef.current(rows.slice(0, 16).map((r) => r.id));
       })
-      .catch((err) => console.error("[studio] cloud library load failed", err));
+      .catch((err) => {
+        console.error("[studio] cloud library load failed", err);
+        notify("Couldn't load your library — check your connection.", "error");
+      });
     return () => {
       cancelled = true;
     };
+  }, [notify]);
+
+  // ---- lazy row details (cover + peaks), batched & debounced ----
+  const detailRef = useRef<{
+    done: Set<string>;
+    asked: Set<string>;
+    queue: Set<string>;
+    timer: number | null;
+  }>({ done: new Set(), asked: new Set(), queue: new Set(), timer: null });
+  const pumpDetailsRef = useRef<() => void>(() => {});
+
+  const pumpDetails = useCallback(() => {
+    const st = detailRef.current;
+    if (st.timer != null || st.queue.size === 0) return;
+    st.timer = window.setTimeout(async () => {
+      st.timer = null;
+      const batch = [...st.queue].slice(0, 200);
+      for (const id of batch) {
+        st.queue.delete(id);
+        st.asked.add(id);
+      }
+      if (batch.length === 0) return;
+      const batchSet = new Set(batch);
+      try {
+        const rows = await getSoundDetails(batch);
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        setSounds((prev) =>
+          prev.map((s) => {
+            if (!batchSet.has(s.id)) return s;
+            const d = byId.get(s.id);
+            if (!d) return s;
+            const nextCover = d.cover ?? null;
+            const nextPeaks =
+              Array.isArray(d.peaks) && d.peaks.length > 0 ? d.peaks : null;
+            const coverChanged = nextCover !== s.cover;
+            const peaksChanged = !!nextPeaks && nextPeaks !== s.peaks;
+            if (!coverChanged && !peaksChanged) return s;
+            return {
+              ...s,
+              ...(coverChanged ? { cover: nextCover } : {}),
+              ...(peaksChanged ? { peaks: nextPeaks } : {}),
+            };
+          }),
+        );
+        for (const id of batch) {
+          st.done.add(id);
+          st.asked.delete(id);
+        }
+      } catch (err) {
+        console.warn("[studio] row details failed", err);
+        // allow a retry the next time the row is requested
+        for (const id of batch) st.asked.delete(id);
+      } finally {
+        if (st.queue.size > 0) pumpDetailsRef.current();
+      }
+    }, 40);
   }, []);
+  pumpDetailsRef.current = pumpDetails;
+
+  const requestDetails = useCallback(
+    (ids: string[]) => {
+      if (!cloudEnabled) return;
+      const st = detailRef.current;
+      let added = false;
+      for (const id of ids) {
+        if (!id || st.done.has(id) || st.asked.has(id) || st.queue.has(id)) continue;
+        if (!/^[0-9a-f-]{36}$/i.test(id)) continue; // local rows have no cloud row to query
+        st.queue.add(id);
+        added = true;
+      }
+      if (added) pumpDetailsRef.current();
+    },
+    [],
+  );
+  requestDetailsRef.current = requestDetails;
 
   // Push a position into BOTH the motion value (smooth visuals) and React state
-  // (text). Used for discrete jumps: seek / pause / end / track switch.
+  // (lock-screen scrubber). Used for discrete jumps: seek / pause / end / switch.
   const syncPosition = useCallback(
     (t: number) => {
       positionMV.set(t);
@@ -271,97 +406,148 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, [stopTicker, syncPosition]);
 
   // ---- screen wake lock ----
-  // While a sound is playing, ask the OS not to dim/lock the screen (on a
-  // phone, auto-lock kills the page's audio). Held only while playing so a
-  // paused app never burns battery. The OS silently releases the lock whenever
-  // the app goes to the background — re-acquired on return if still playing.
+  // The screen must not dim/lock while the app is open and being used (the
+  // interface stays ready for the next tap, and a lock kills playback on a
+  // phone). Held for as long as the page is VISIBLE — the OS releases the lock
+  // whenever the app goes to the background, so re-acquire on return and on any
+  // touch (a low-power-mode denial is retried on the next gesture too).
   useEffect(() => {
-    if (!isPlaying || typeof navigator === "undefined") return;
-    type WakeLockSentinel = { release: () => Promise<void> };
-    const wakeLock = (navigator as { wakeLock?: { request: (t: "screen") => Promise<WakeLockSentinel> } }).wakeLock;
+    if (typeof navigator === "undefined") return;
+    type WakeLockSentinel = {
+      release: () => Promise<void>;
+      addEventListener?: (type: "release", cb: () => void) => void;
+    };
+    const wakeLock = (
+      navigator as unknown as {
+        wakeLock?: { request: (t: "screen") => Promise<WakeLockSentinel> };
+      }
+    ).wakeLock;
     if (!wakeLock) return; // unsupported browser — nothing to hold
     let lock: WakeLockSentinel | null = null;
-    let done = false;
+    let stopped = false;
     const acquire = () => {
+      if (stopped || lock || document.visibilityState !== "visible") return;
       wakeLock
         .request("screen")
         .then((l) => {
-          if (done) void l.release();
-          else lock = l;
+          if (stopped || document.visibilityState !== "visible") {
+            void l.release().catch(() => {});
+            return;
+          }
+          lock = l;
+          l.addEventListener?.("release", () => {
+            lock = null;
+          });
         })
         .catch(() => {}); // denied (low battery mode etc.) — not fatal
     };
     const onVisible = () => {
       if (document.visibilityState === "visible") acquire();
+      else {
+        const l = lock;
+        lock = null;
+        void l?.release().catch(() => {});
+      }
     };
     acquire();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pointerdown", acquire, { passive: true });
     return () => {
-      done = true;
+      stopped = true;
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pointerdown", acquire);
       void lock?.release().catch(() => {});
     };
-  }, [isPlaying]);
+  }, []);
 
   // ---- actions ----
-  // Decode a picked file, add its row instantly, and resolve its cover. Cover
-  // art is resolved separately and patched in so a slow/failed thumbnail (common
-  // on iOS) never blocks the row from appearing. The ORIGINAL file bytes then
-  // upload to the cloud library in the background (WAV-27) — playback never
-  // waits on the network, and an upload failure just leaves the sound local.
-  const ingestFile = useCallback(async (
-    file: File,
-    displayName: string,
-    coverOverride?: string | null, // link imports pass the clip's cover art
-    origin: SoundOrigin = "local",
-  ) => {
-    const id = nextId();
-    const { source, duration, peaks } = await extractAudio(file);
-    const sound: Sound = {
-      id,
-      name: displayName,
-      peaks,
-      duration,
-      cover: coverOverride ?? null,
-      favorite: false,
-      source,
-      remote: null,
-      origin,
-    };
-    // The row appears in its UNSELECTED state — playback begins only when the
-    // user presses the row.
-    setSounds((prev) => [sound, ...prev]);
-
-    void (async () => {
-      let cover: string | null = coverOverride ?? null;
-      if (coverOverride === undefined) {
-        try {
-          cover = await extractCover(file);
-        } catch {
-          /* thumbnail is optional */
-        }
-        if (cover) patchSound(id, { cover });
-      }
-      if (!cloudEnabled) return;
-      try {
-        const row = await cloudUpload({
-          file,
-          mime: file.type || "",
-          name: displayName,
-          duration,
-          peaks,
-          cover,
-          favorite: false,
-          origin,
-        });
+  // Decode a picked file / link import, add its row, and resolve its cover. The
+  // row is prepended IMMEDIATELY as a pending row (with the known name), so the
+  // table answers the tap before any decode/network work finishes; decode then
+  // fills in source → duration → peaks, and the ORIGINAL bytes upload to the
+  // cloud in the background (WAV-27) — playback never waits on the network, and
+  // an upload failure just leaves the sound local.
+  const ingestFile = useCallback(
+    async (
+      file: File,
+      displayName: string,
+      coverOverride?: string | null, // link imports pass the clip's cover art
+      origin: SoundOrigin = "local",
+      opts?: { pendingId?: string; knownDuration?: number },
+    ) => {
+      const id = opts?.pendingId ?? nextId();
+      if (!opts?.pendingId) {
+        setSounds((prev) => [
+          {
+            id,
+            name: displayName,
+            peaks: PLACEHOLDER_PEAKS,
+            duration: opts?.knownDuration ?? 0,
+            cover: coverOverride ?? null,
+            favorite: false,
+            source: null,
+            remote: null,
+            origin,
+            pending: true,
+          },
+          ...prev,
+        ]);
+        setImportSeq((n) => n + 1);
+      } else {
         patchSound(id, {
-          remote: { id: row.id, filePath: row.file_path, mime: row.mime },
+          name: displayName || "Extracted audio",
+          ...(coverOverride !== undefined ? { cover: coverOverride } : {}),
+          ...(opts?.knownDuration ? { duration: opts.knownDuration } : {}),
         });
-      } catch (err) {
-        console.error("[studio] cloud upload failed", err);
       }
-    })();
-  }, [patchSound]);
+
+      let extracted: Extracted;
+      try {
+        extracted = await extractAudio(file);
+      } catch (err) {
+        console.error("[studio] decode failed", err);
+        setSounds((prev) => prev.filter((s) => s.id !== id));
+        notify("Couldn't read that audio file.", "error");
+        throw err;
+      }
+      const { source, duration, peaks } = extracted;
+      patchSound(id, { source, duration, peaks, pending: false });
+
+      void (async () => {
+        let cover: string | null = coverOverride ?? null;
+        if (coverOverride === undefined) {
+          try {
+            cover = await extractCover(file);
+          } catch {
+            /* thumbnail is optional */
+          }
+          if (cover) patchSound(id, { cover });
+        }
+        if (!cloudEnabled) return;
+        try {
+          const row = await cloudUpload({
+            file,
+            mime: file.type || "",
+            name: displayName,
+            duration,
+            peaks,
+            cover,
+            favorite: false,
+            origin,
+          });
+          patchSound(id, {
+            remote: { id: row.id, filePath: row.file_path, mime: row.mime },
+          });
+          // the server may have moved a data-URL cover to storage — adopt the URL
+          if (row.cover && row.cover !== cover) patchSound(id, { cover: row.cover });
+        } catch (err) {
+          console.error("[studio] cloud upload failed", err);
+          notify("Added on this device, but the cloud upload failed — it won't sync.", "error");
+        }
+      })();
+    },
+    [patchSound, notify],
+  );
 
   const extract = useCallback(() => {
     if (!isAudioSupported || typeof document === "undefined") return;
@@ -380,8 +566,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       if (!file) return cleanup();
       try {
         await ingestFile(file, baseName(file.name));
-      } catch (err) {
-        console.error("[studio] decode failed", err);
+      } catch {
+        /* ingestFile already removed the pending row + notified */
       } finally {
         cleanup();
       }
@@ -391,51 +577,112 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, [ingestFile]);
 
   // "Paste link..." import (WAV-58): resolve the link server-side (/api/extract
-  // proxies tikwm), pull the audio bytes + cover art, and hand them to the
-  // NORMAL ingest pipeline — so link imports decode, upload to the cloud
-  // library, and behave exactly like picked files. Throws a user-readable
-  // message on failure (the bar shows it).
+  // proxies tikwm) and get audio + cover + metadata in ONE round trip (the
+  // route returns multipart/form-data). A pending row appears on the table the
+  // instant the tap lands; it is filled in and uploaded through the normal
+  // ingest pipeline. Throws a user-readable message on failure (already toasted).
   const importFromLink = useCallback(
     async (link: string) => {
-      const res = await fetch(`/api/extract?url=${encodeURIComponent(link)}`);
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(body?.error ?? "Couldn't extract audio from that link.");
-      }
-      const name =
-        decodeURIComponent(res.headers.get("x-extract-name") ?? "") || "Extracted audio";
-      const mime = res.headers.get("content-type") ?? "audio/mpeg";
-      const blob = await res.blob();
+      const pendingId = nextId();
+      setSounds((prev) => [
+        {
+          id: pendingId,
+          name: "Extracting audio…",
+          peaks: PLACEHOLDER_PEAKS,
+          duration: 0,
+          cover: null,
+          favorite: false,
+          source: null,
+          remote: null,
+          origin: "local",
+          pending: true,
+        },
+        ...prev,
+      ]);
+      setImportSeq((n) => n + 1);
 
-      let cover: string | null = null;
-      if (res.headers.get("x-extract-cover") === "1") {
-        // one retry: a cold serverless instance re-resolves through tikwm,
-        // which rate-limits back-to-back calls (~1 req/s)
-        for (let attempt = 0; attempt < 2 && !cover; attempt++) {
-          if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
-          cover = await fetch(`/api/extract?url=${encodeURIComponent(link)}&part=cover`)
-            .then((r) => (r.ok ? r.blob() : null))
-            .then(
-              (b) =>
-                b &&
-                new Promise<string | null>((resolve) => {
-                  const fr = new FileReader();
-                  fr.onload = () => resolve(fr.result as string);
-                  fr.onerror = () => resolve(null);
-                  fr.readAsDataURL(b);
-                }),
-            )
-            .catch(() => null);
+      const ac = new AbortController();
+      const timer = window.setTimeout(() => ac.abort(), 45_000);
+      try {
+        const res = await fetch(`/api/extract?url=${encodeURIComponent(link)}`, {
+          signal: ac.signal,
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(body?.error ?? "Couldn't extract audio from that link.");
         }
-      }
 
-      const ext = mime.includes("mp4") ? ".mp4" : ".mp3";
-      const file = new File([blob], `${name}${ext}`, { type: mime });
-      // paste-link imports live on the EXTRACTED page — the TikTok page is
-      // strictly the bulk favorites import
-      await ingestFile(file, name, cover, "local");
+        let name = "Extracted audio";
+        let mime = "audio/mpeg";
+        let duration = 0;
+        let blob: Blob;
+        let cover: string | null = null;
+
+        const ct = res.headers.get("content-type") ?? "";
+        if (ct.startsWith("multipart/form-data")) {
+          const fd = await res.formData();
+          const metaRaw = fd.get("meta");
+          let meta: { name?: string; mime?: string; duration?: number } | null = null;
+          if (typeof metaRaw === "string") {
+            try {
+              meta = JSON.parse(metaRaw);
+            } catch {
+              /* malformed meta — headers/filename still cover us */
+            }
+          }
+          const audioPart = fd.get("audio");
+          if (!(audioPart instanceof Blob)) throw new Error("The audio couldn't be downloaded.");
+          blob = audioPart;
+          name = meta?.name || "Extracted audio";
+          mime = meta?.mime || audioPart.type || "audio/mpeg";
+          duration = Number(meta?.duration) || 0;
+          const coverPart = fd.get("cover");
+          if (coverPart instanceof Blob && coverPart.size > 0) {
+            cover = await blobToDataUrl(coverPart);
+          }
+        } else {
+          name =
+            decodeURIComponent(res.headers.get("x-extract-name") ?? "") || "Extracted audio";
+          mime = res.headers.get("content-type") ?? "audio/mpeg";
+          blob = await res.blob();
+          if (res.headers.get("x-extract-cover") === "1") {
+            // legacy fallback (a cold instance may re-resolve through tikwm,
+            // which rate-limits back-to-back calls ~1 req/s) — one retry
+            for (let attempt = 0; attempt < 2 && !cover; attempt++) {
+              if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+              cover = await fetch(
+                `/api/extract?url=${encodeURIComponent(link)}&part=cover`,
+              )
+                .then((r) => (r.ok ? r.blob() : null))
+                .then((b) => (b ? blobToDataUrl(b) : null))
+                .catch(() => null);
+            }
+          }
+        }
+
+        const ext = mime.includes("mp4") ? ".mp4" : ".mp3";
+        const file = new File([blob], `${name}${ext}`, { type: mime });
+        // paste-link imports live on the EXTRACTED page — the TikTok page is
+        // strictly the bulk favorites import
+        await ingestFile(file, name, cover, "local", {
+          pendingId,
+          knownDuration: duration,
+        });
+      } catch (err) {
+        setSounds((prev) => prev.filter((s) => s.id !== pendingId));
+        const aborted = err instanceof DOMException && err.name === "AbortError";
+        const msg = aborted
+          ? "Extraction timed out — try again."
+          : err instanceof Error
+            ? err.message
+            : "Couldn't extract audio from that link.";
+        notify(msg, "error");
+        throw err;
+      } finally {
+        window.clearTimeout(timer);
+      }
     },
-    [ingestFile],
+    [ingestFile, notify],
   );
 
   // Switching to a different sound resets ALL THREE manipulators — each track
@@ -460,7 +707,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       // BPM base for this track: the slider "starts where the sound was
       // imported at" — its own detected tempo (lib/bpm.ts), cached per sound.
       // null base renders as "detecting"; sounds with no beat adopt the
-      // neutral DEFAULT_BPM.
+      // neutral DEFAULT_BPM. Detection is DEFERRED to idle time — running an
+      // OfflineAudioContext render + peak histogram in the same tick as play()
+      // stole the first beats' main thread and made presses feel heavy.
       setBaseBpm(null);
       setBpmState(DEFAULT_BPM);
       const adoptBase = (detected: number | null) => {
@@ -474,10 +723,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         if (cached !== undefined) {
           adoptBase(cached);
         } else {
-          void detectBpm(source.buffer).then((detected) => {
-            bpmCache.set(id, detected);
-            adoptBase(detected);
-          });
+          const run = () => {
+            void detectBpm(source.buffer).then((detected) => {
+              bpmCache.set(id, detected);
+              adoptBase(detected);
+            });
+          };
+          const ric = (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+          }).requestIdleCallback;
+          if (ric) ric(run, { timeout: 1200 });
+          else window.setTimeout(run, 250);
         }
       } else {
         adoptBase(null); // element fallback: no PCM to analyze
@@ -487,27 +743,27 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   // Cloud rows hydrate (download + decode) via one shared path, used two ways:
-  //   • PREFETCH — right after the library loads, the TOP of the library
-  //     hydrates in the background, so pressing a fresh row plays instantly.
+  //   • PREFETCH — the rows ON SCREEN warm in the background (two at a time),
+  //     so pressing them plays instantly.
   //   • PRESS — pressing a row that's still mid-download flips its in-flight
   //     entry to `play: true`; the press isn't lost, the sound starts the
   //     moment the bytes land.
   //
   // Decoded PCM is BIG — ~10MB for an average 25s TikTok sound, more for the
   // longer local extracts. Hydrated sources are a hard memory budget on a
-  // phone, not a free cache: the old "all locals + 12 tiktok" prefetch alone
-  // decoded hundreds of MB, and every extra press piled ~10–20MB more on top
-  // until iOS jetsammed the tab (the deep-scroll "refresh", WAV-61). Now at
-  // most PREFETCH_BUDGET rows warm up front, and anything hydrated beyond
-  // HYDRATED_CAP is evicted oldest-first (source dropped, metadata kept) once
-  // it isn't the active/timeline sound. Evicted rows re-hydrate on press like
-  // any cold row — they just don't re-PREFETCH (that would churn
-  // download → evict → download forever).
-  const PREFETCH_BUDGET = 10;
+  // phone, not a free cache (WAV-61): at most HYDRATED_CAP sources stay warm
+  // and the oldest are evicted (source dropped, metadata kept) once they
+  // aren't the active/timeline sound. Evicted rows re-hydrate on press like any
+  // cold row — cheaply now that the compressed bytes are cached (cloud.ts) and
+  // they don't re-PREFETCH (no download → evict → download churn).
+  const WARM_CAP = 6;
   const HYDRATED_CAP = 14;
   const hydratingRef = useRef<Map<string, { play: boolean }>>(new Map());
   const hydratedOrderRef = useRef<string[]>([]); // cloud-backed ids, oldest first
   const evictedRef = useRef<Set<string>>(new Set());
+  const reportedFailuresRef = useRef<Set<string>>(new Set());
+  const warmQueueRef = useRef<string[]>([]);
+  const pumpWarmRef = useRef<() => void>(() => {});
 
   const touchHydrated = useCallback((id: string) => {
     const order = hydratedOrderRef.current;
@@ -533,9 +789,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       order.splice(order.indexOf(id), 1);
       evictedRef.current.add(id);
     }
+    const evictedSet = new Set(evicted);
     setSounds((prev) =>
       prev.map((s) => {
-        if (!s.source || !evicted.includes(s.id)) return s;
+        if (!s.source || !evictedSet.has(s.id)) return s;
         if (s.source.kind === "element") {
           URL.revokeObjectURL(s.source.url);
           releaseAnalysis(s.source.url);
@@ -548,12 +805,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const hydrateSound = useCallback(
     (sound: Sound, play: boolean) => {
       const remote = sound.remote;
-      if (!remote || sound.source) return;
+      if (!remote || sound.source || sound.pending) return;
       const inFlight = hydratingRef.current.get(sound.id);
       if (inFlight) {
         if (play) inFlight.play = true; // upgrade a prefetch to a pressed play
         return;
       }
+      const qi = warmQueueRef.current.indexOf(sound.id);
+      if (qi !== -1) warmQueueRef.current.splice(qi, 1);
       const entry = { play };
       hydratingRef.current.set(sound.id, entry);
       void (async () => {
@@ -565,8 +824,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             sound.duration,
           );
           // element fallback caused by a failed decode = a sound whose
-          // volume/bass go dead — log it to the cloud diagnostics table
-          if (decodeError) {
+          // volume/bass go dead — log it ONCE per sound per session so the
+          // diagnostics table doesn't collect hundreds of duplicate rows
+          if (decodeError && !reportedFailuresRef.current.has(sound.id)) {
+            reportedFailuresRef.current.add(sound.id);
             reportDecodeFailure({
               soundId: remote.id,
               name: sound.name,
@@ -584,37 +845,52 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           console.error("[studio] cloud download failed", err);
           // the row was optimistically selected on press — release it
           if (entry.play && activeIdRef.current === sound.id) resetPlayback();
+          if (entry.play) notify("Couldn't load that sound — check your connection.", "error");
         } finally {
           hydratingRef.current.delete(sound.id);
+          pumpWarmRef.current();
         }
       })();
     },
-    [patchSound, playLoaded, resetPlayback, touchHydrated, evictHydrated],
+    [patchSound, playLoaded, resetPlayback, touchHydrated, evictHydrated, notify],
   );
 
-  // Background prefetch, two at a time so a phone never decodes the whole
-  // library at once: each completed hydration updates `sounds`, which re-runs
-  // this effect and tops the in-flight count back up — until the budget's
-  // worth of rows (from the top of the library) is warm.
-  useEffect(() => {
-    let budget = PREFETCH_BUDGET;
-    let slots = 2 - hydratingRef.current.size;
-    for (const s of sounds) {
-      if (budget <= 0 || slots <= 0) break;
-      if (!s.remote) continue;
-      // Warm, warming, or evicted-after-warm rows ALL consume budget — an
-      // evicted row must not shift the budget onto the next cold row, or the
-      // prefetcher backfills what the LRU just dropped and the two grind
-      // through the whole library download-by-download.
-      if (s.source || hydratingRef.current.has(s.id) || evictedRef.current.has(s.id)) {
-        budget--;
-        continue;
-      }
+  const pumpWarm = useCallback(() => {
+    const q = warmQueueRef.current;
+    while (hydratingRef.current.size < 2 && q.length > 0) {
+      const id = q.shift() as string;
+      const s = soundsRef.current.find((x) => x.id === id);
+      if (!s || !s.remote || s.source || s.pending) continue;
+      if (hydratingRef.current.has(id) || evictedRef.current.has(id)) continue;
       hydrateSound(s, false);
-      budget--;
-      slots--;
     }
-  }, [sounds, hydrateSound]);
+  }, [hydrateSound]);
+  pumpWarmRef.current = pumpWarm;
+
+  // Called by StudioScreen whenever the visible window changes. Only the rows
+  // on screen compete for the warm budget, capped so the library never decodes
+  // in bulk. Queued here, started two at a time by pumpWarm.
+  const warmVisible = useCallback((ids: string[]) => {
+    if (!cloudEnabled) return;
+    const byId = new Map(soundsRef.current.map((s) => [s.id, s]));
+    let warmCount = 0;
+    for (const s of soundsRef.current) {
+      if (s.source || hydratingRef.current.has(s.id)) warmCount++;
+    }
+    const room = Math.max(0, WARM_CAP - warmCount);
+    const next: string[] = [];
+    if (room > 0) {
+      for (const id of ids) {
+        if (next.length >= room) break;
+        const s = byId.get(id);
+        if (!s || !s.remote || s.source || s.pending) continue;
+        if (hydratingRef.current.has(id) || evictedRef.current.has(id)) continue;
+        if (!next.includes(id)) next.push(id);
+      }
+    }
+    warmQueueRef.current = next;
+    pumpWarmRef.current();
+  }, []);
 
   // keepPosition: the TIMELINE pauses in place; the TABLE treats a pause as
   // "unselect" and rewinds to 0 — no stored position outside the timeline.
@@ -623,7 +899,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const togglePlay = useCallback(
     (id: string, keepPosition = false) => {
       const sound = soundsRef.current.find((s) => s.id === id);
-      if (!sound) return;
+      if (!sound || sound.pending) return;
       // synchronously, while the tap's user-activation is alive — iOS only
       // honors play() inside the gesture, and decode below can be async.
       player.warmup();
@@ -651,9 +927,19 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setActiveId(id);
       setIsPlaying(false);
       syncPosition(0);
+      if (sound.remote) requestDetails([sound.remote.id]);
       hydrateSound(sound, true);
     },
-    [startTicker, stopTicker, syncPosition, playLoaded, hydrateSound, touchHydrated, evictHydrated],
+    [
+      startTicker,
+      stopTicker,
+      syncPosition,
+      playLoaded,
+      hydrateSound,
+      touchHydrated,
+      evictHydrated,
+      requestDetails,
+    ],
   );
 
   const addToTimeline = useCallback((id: string) => {
@@ -668,6 +954,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       const i = order.indexOf(id);
       if (i !== -1) order.splice(i, 1);
       evictedRef.current.delete(id);
+      const qi = warmQueueRef.current.indexOf(id);
+      if (qi !== -1) warmQueueRef.current.splice(qi, 1);
       setSounds((prev) => {
         const snd = prev.find((s) => s.id === id);
         // element sources keep the picked file alive via an object URL — this
@@ -691,9 +979,20 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const toggleFavorite = useCallback((id: string) => {
+    const cur = soundsRef.current.find((s) => s.id === id);
+    if (!cur || cur.pending) return;
+    const nextFav = !cur.favorite;
+    if (nextFav) {
+      setLastFavoritedId(id);
+      // the burst is a moment, not a permanent state: clear it so a row that
+      // remounts later (scrolling back) doesn't re-fire
+      window.setTimeout(() => {
+        setLastFavoritedId((prev) => (prev === id ? null : prev));
+      }, 900);
+    }
     setSounds((prev) =>
       prev.map((s) => {
-        if (s.id !== id) return s;
+        if (s.id !== id || s.pending) return s;
         const favorite = !s.favorite;
         // fire-and-forget write-through; idempotent if dev double-invokes
         if (s.remote) {
@@ -712,7 +1011,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     if (!trimmed) return;
     setSounds((prev) =>
       prev.map((s) => {
-        if (s.id !== id || s.name === trimmed) return s;
+        if (s.id !== id || s.name === trimmed || s.pending) return s;
         if (s.remote) {
           void cloudRename(s.remote.id, trimmed).catch((err) =>
             console.error("[studio] cloud rename failed", err),
@@ -817,21 +1116,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     }
   }, [position, activeSound, isPlaying]);
 
-  const value = useMemo<StudioState>(
+  const libValue = useMemo<StudioState>(
     () => ({
       sounds,
       activeId,
       timelineId,
       isPlaying,
-      position,
       positionMV,
-      speed,
-      volume,
-      bpm,
-      baseBpm,
       supported: isAudioSupported,
       timelineSound,
       activeSound,
+      importSeq,
       extract,
       importFromLink,
       togglePlay,
@@ -840,24 +1135,78 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       toggleFavorite,
       renameSound,
       seek,
+      requestDetails,
+      warmVisible,
+      lastFavoritedId,
+    }),
+    [
+      sounds,
+      activeId,
+      timelineId,
+      isPlaying,
+      positionMV,
+      timelineSound,
+      activeSound,
+      importSeq,
+      extract,
+      importFromLink,
+      togglePlay,
+      addToTimeline,
+      removeSound,
+      toggleFavorite,
+      renameSound,
+      seek,
+      requestDetails,
+      warmVisible,
+      lastFavoritedId,
+    ],
+  );
+
+  const controlsValue = useMemo<StudioControls>(
+    () => ({
+      speed,
+      volume,
+      bpm,
+      baseBpm,
+      detecting: activeId !== null && baseBpm === null,
       setSpeed,
       setVolume,
       setBpm,
     }),
-    [
-      sounds, activeId, timelineId, isPlaying, position, positionMV, speed,
-      volume, bpm, baseBpm, timelineSound, activeSound, extract, importFromLink,
-      togglePlay, addToTimeline, removeSound, toggleFavorite, renameSound,
-      seek, setSpeed, setVolume, setBpm,
-    ],
+    [speed, volume, bpm, baseBpm, activeId, setSpeed, setVolume, setBpm],
   );
 
-  return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
+  const toastValue = useMemo<StudioToastApi>(
+    () => ({ toast, notify, dismiss }),
+    [toast, notify, dismiss],
+  );
+
+  return (
+    <StudioContext.Provider value={libValue}>
+      <StudioControlsContext.Provider value={controlsValue}>
+        <StudioToastContext.Provider value={toastValue}>
+          {children}
+        </StudioToastContext.Provider>
+      </StudioControlsContext.Provider>
+    </StudioContext.Provider>
+  );
 }
 
 export function useStudio(): StudioState {
   const ctx = useContext(StudioContext);
   if (!ctx) throw new Error("useStudio must be used inside <StudioProvider>");
+  return ctx;
+}
+
+export function useStudioControls(): StudioControls {
+  const ctx = useContext(StudioControlsContext);
+  if (!ctx) throw new Error("useStudioControls must be used inside <StudioProvider>");
+  return ctx;
+}
+
+export function useStudioToast(): StudioToastApi {
+  const ctx = useContext(StudioToastContext);
+  if (!ctx) throw new Error("useStudioToast must be used inside <StudioProvider>");
   return ctx;
 }
 

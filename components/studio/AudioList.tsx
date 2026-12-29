@@ -8,31 +8,39 @@
 //   cover 44x44, radius 14, fill #111113 + the design's 24px note glyph
 //   eq glyph 24x24 — the design's vector, animated while the row plays (MiniWave)
 //   title 16px/21 text/light
-//   nest: duration 14px/18 text/light-inactive, gap 5, then the 40x40 accent
-//         "add" instance (radius 34 + inset rim rgba(176,178,182,.4))
-//   favorited rows show the 20px #FF4343 heart inside that nest (295:1743)
+//   nest: duration 14px/18 text/light-inactive, gap 5
+//   favorited rows show a 20px heart in that nest (Transitions.dev like-button)
 //
 // Row menu: long-press (or right-click) opens <AudioActions> (Figma 304:56).
-// The design defines no trigger, so the app keeps its existing one. Rename opens
-// a plain inline field in the title slot — Figma has no rename state, so it is
-// the row's own 16px text with no added surface.
+// The hold is TOUCH-ROBUST: the row captures the pointer on pointerdown (so a
+// little finger drift, or the scrim mounting under the finger, can't cancel the
+// timer), the movement tolerance is generous, and the click that ends a
+// completed long-press is swallowed (it must neither start playback nor close
+// the menu it just opened).
+//
+// A pending row (extract/import still in flight) renders the Transitions.dev
+// "Skeleton loader and reveal": pulsing cover+title skeleton with a Spinner,
+// cross-fading to the real content when the extract lands. It is not playable.
 
-import { memo, useRef, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import { MusicalNoteIcon } from "@heroicons/react/24/solid";
 import { fmtTime, type Sound } from "@/lib/use-studio";
 import { MiniWave } from "./MiniWave";
 import { AudioActions } from "./AudioActions";
+import { LikeHeart } from "./LikeHeart";
+import { Spinner } from "./Spinner";
 
 const ROW_H = 64;
 const ROW_STRIDE = 74; // 64px row + 10px gap
-const HOLD_MS = 450;
-const MOVE_TOL = 8;
+const HOLD_MS = 420;
+const MOVE_TOL = 12;
 
 const AudioRow = memo(function AudioRow({
   sound,
   selected,
   playing,
   editing,
+  burstHeart,
   onPlay,
   onLongPress,
   onCommitRename,
@@ -42,12 +50,16 @@ const AudioRow = memo(function AudioRow({
   selected: boolean;
   playing: boolean;
   editing: boolean;
+  burstHeart: boolean;
   onPlay: (id: string) => void;
   onLongPress: (id: string, rect: DOMRect) => void;
   onCommitRename: (id: string, name: string) => void;
   onCancelRename: () => void;
 }) {
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+  // A completed hold must swallow the click that ends the same press.
+  const suppressClick = useRef(false);
+  const pending = !!sound.pending;
 
   const clearHold = () => {
     if (hold.current) clearTimeout(hold.current.timer);
@@ -58,21 +70,42 @@ const AudioRow = memo(function AudioRow({
     <div
       role="button"
       tabIndex={0}
+      aria-disabled={pending || undefined}
       onClick={() => {
-        if (!editing) onPlay(sound.id);
+        if (editing || pending) return;
+        if (suppressClick.current) {
+          suppressClick.current = false;
+          return;
+        }
+        onPlay(sound.id);
       }}
       onKeyDown={(e) => {
-        if (!editing && (e.key === "Enter" || e.key === " ")) {
+        if (!editing && !pending && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           onPlay(sound.id);
         }
       }}
       onPointerDown={(e) => {
-        if (editing) return;
-        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        if (editing || pending) return;
+        if (e.pointerType === "mouse" && e.button !== 0) return; // right-click → contextmenu
+        const el = e.currentTarget as HTMLElement;
+        const rect = el.getBoundingClientRect();
         clearHold();
+        suppressClick.current = false;
+        // Capture: pointermove/up keep targeting THIS row even if the finger
+        // drifts off it or the menu scrim mounts under it → no spurious
+        // pointerleave/pointercancel, and the hold fires reliably.
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          /* inactive pointer (synthetic events) — capture is best-effort */
+        }
         hold.current = {
-          timer: setTimeout(() => onLongPress(sound.id, rect), HOLD_MS),
+          timer: setTimeout(() => {
+            hold.current = null;
+            suppressClick.current = true;
+            onLongPress(sound.id, rect);
+          }, HOLD_MS),
           x: e.clientX,
           y: e.clientY,
         };
@@ -82,84 +115,115 @@ const AudioRow = memo(function AudioRow({
         if (!h) return;
         if (Math.hypot(e.clientX - h.x, e.clientY - h.y) > MOVE_TOL) clearHold();
       }}
-      onPointerUp={clearHold}
+      onPointerUp={(e) => {
+        clearHold();
+        try {
+          (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+      }}
       onPointerCancel={clearHold}
-      onPointerLeave={clearHold}
+      onPointerLeave={(e) => {
+        // With capture, touch pointers don't leave; a mouse pointer leaving the
+        // row is a genuine cancel. Never cancel a touch hold on leave.
+        if (e.pointerType === "mouse") clearHold();
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
+        if (editing || pending) return;
+        clearHold();
+        suppressClick.current = true;
         onLongPress(sound.id, (e.currentTarget as HTMLElement).getBoundingClientRect());
       }}
-      className="relative flex h-full w-full cursor-pointer items-center gap-[10px] rounded-[26px] px-[12px] py-[10px] select-none"
-      style={
-        selected
-          ? { background: "var(--surface-fill)", boxShadow: "var(--surface-rim)" }
-          : undefined
-      }
+      className="relative h-full w-full cursor-pointer select-none"
     >
-      {/* cover — 44x44 r14 on surfaces/primary */}
-      <div className="flex size-[44px] shrink-0 items-center justify-center overflow-hidden rounded-[14px] bg-[var(--background)]">
-        {sound.cover ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={sound.cover}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            width={44}
-            height={44}
-            className="size-full object-cover"
-          />
-        ) : (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src="/icons/ic-note.svg" alt="" width={24} height={24} />
-        )}
-      </div>
+      <div className={`t-skel h-full w-full ${pending ? "" : "is-revealed"}`}>
+        {/* Skeleton layer — Transitions.dev skeleton loader */}
+        <div
+          className={`t-skel-skeleton ${pending ? "is-pulsing" : ""} flex h-full w-full items-center gap-[10px] rounded-[26px] px-[12px] py-[10px]`}
+          aria-hidden
+        >
+          <span className="block size-[44px] shrink-0 rounded-[14px] bg-[var(--white-10)]" />
+          <span className="block h-[14px] w-[46%] rounded-full bg-[var(--white-10)]" />
+          <span className="ml-auto inline-flex items-center">
+            <Spinner size={18} label="Extracting" />
+          </span>
+        </div>
 
-      {/* eq glyph — the design's vector, live while this row plays */}
-      <MiniWave playing={playing} peaks={sound.peaks} size={24} />
+        {/* Content layer */}
+        <div
+          className="t-skel-content flex h-full w-full items-center gap-[10px] rounded-[26px] px-[12px] py-[10px]"
+          style={
+            selected && !pending
+              ? { background: "var(--surface-fill)", boxShadow: "var(--surface-rim)" }
+              : undefined
+          }
+        >
+          {/* cover — 44x44 r14 on surfaces/primary */}
+          <div className="flex size-[44px] shrink-0 items-center justify-center overflow-hidden rounded-[14px] bg-[var(--background)]">
+            {sound.cover ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={sound.cover}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                width={44}
+                height={44}
+                className="size-full object-cover"
+              />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src="/icons/ic-note.svg" alt="" width={24} height={24} draggable={false} />
+            )}
+          </div>
 
-      {/* title / inline rename field (no design exists for this state) */}
-      {editing ? (
-        <input
-          autoFocus
-          defaultValue={sound.name}
-          aria-label="Rename sound"
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") onCommitRename(sound.id, (e.target as HTMLInputElement).value);
-            if (e.key === "Escape") onCancelRename();
-          }}
-          onBlur={(e) => onCommitRename(sound.id, e.target.value)}
-          className="min-w-0 flex-1 bg-transparent text-[16px] leading-[21px] text-[var(--text-light)] outline-none"
-        />
-      ) : (
-        <p className="min-w-0 flex-1 truncate text-[16px] leading-[21px] text-[var(--text-light)]">
-          {sound.name}
-        </p>
-      )}
+          {/* eq glyph — the design's vector, live while this row plays */}
+          <MiniWave playing={playing} peaks={sound.peaks} size={24} />
 
-      {/* duration + favorite (gap 5, right aligned — 295:1662). The 40x40 add
-          button was removed: playing a row now loads it into the timeline. */}
-      <div className="flex shrink-0 items-center gap-[5px]">
-        {sound.favorite && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src="/icons/ic-heart-filled.svg" alt="" width={20} height={20} className="shrink-0" />
-        )}
-        <span className="text-[14px] leading-[18px] text-[var(--text-inactive)]">
-          {fmtTime(sound.duration)}
-        </span>
+          {/* title / inline rename field (no design exists for this state) */}
+          {editing ? (
+            <input
+              autoFocus
+              defaultValue={sound.name}
+              aria-label="Rename sound"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") onCommitRename(sound.id, (e.target as HTMLInputElement).value);
+                if (e.key === "Escape") onCancelRename();
+              }}
+              onBlur={(e) => onCommitRename(sound.id, e.target.value)}
+              className="min-w-0 flex-1 bg-transparent text-[16px] leading-[21px] text-[var(--text-light)] outline-none"
+            />
+          ) : (
+            <p className="min-w-0 flex-1 truncate text-[16px] leading-[21px] text-[var(--text-light)]">
+              {sound.name}
+            </p>
+          )}
+
+          {/* duration + favorite (gap 5, right aligned — 295:1662) */}
+          <div className="flex shrink-0 items-center gap-[5px]">
+            {sound.favorite && <LikeHeart size={20} burst={burstHeart} />}
+            <span className="text-[14px] leading-[18px] text-[var(--text-inactive)]">
+              {fmtTime(sound.duration)}
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   );
 });
 
-export function AudioList({
+export const AudioList = memo(function AudioList({
   sounds,
   startIndex = 0,
   totalCount,
   activeId,
   isPlaying = false,
   emptyMessage = "Extract audio from a video to start your library.",
+  favoritedId = null,
   onPlay,
   onToggleFavorite,
   onRename,
@@ -174,6 +238,8 @@ export function AudioList({
   activeId: string | null;
   isPlaying?: boolean;
   emptyMessage?: string;
+  /** Row that was just favorited — its heart plays the burst animation. */
+  favoritedId?: string | null;
   onPlay: (id: string) => void;
   onToggleFavorite?: (id: string) => void;
   onRename?: (id: string, name: string) => void;
@@ -181,6 +247,22 @@ export function AudioList({
 }) {
   const [menu, setMenu] = useState<{ id: string; rect: DOMRect } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+
+  // Stable identities — every row is memoized, so inline arrows here would
+  // re-render the whole window on any parent render (e.g. a new hydration).
+  const handleLongPress = useCallback((id: string, rect: DOMRect) => {
+    setMenu({ id, rect });
+  }, []);
+  const handleCommitRename = useCallback(
+    (id: string, name: string) => {
+      setEditingId(null);
+      const next = name.trim();
+      if (next) onRename?.(id, next);
+    },
+    [onRename],
+  );
+  const handleCancelRename = useCallback(() => setEditingId(null), []);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   const count = totalCount ?? sounds.length;
   if (count === 0) {
@@ -207,14 +289,11 @@ export function AudioList({
             selected={s.id === activeId}
             playing={s.id === activeId && isPlaying}
             editing={editingId === s.id}
+            burstHeart={s.id === favoritedId}
             onPlay={onPlay}
-            onLongPress={(id, rect) => setMenu({ id, rect })}
-            onCommitRename={(id, name) => {
-              setEditingId(null);
-              const next = name.trim();
-              if (next) onRename?.(id, next);
-            }}
-            onCancelRename={() => setEditingId(null)}
+            onLongPress={handleLongPress}
+            onCommitRename={handleCommitRename}
+            onCancelRename={handleCancelRename}
           />
         </div>
       ))}
@@ -223,11 +302,11 @@ export function AudioList({
         open={!!menu}
         anchor={menu?.rect ?? null}
         favorited={!!menuSound?.favorite}
-        onClose={() => setMenu(null)}
+        onClose={closeMenu}
         onToggleFavorite={() => menu && onToggleFavorite?.(menu.id)}
         onRename={() => menu && setEditingId(menu.id)}
         onDelete={() => menu && onDelete?.(menu.id)}
       />
     </div>
   );
-}
+});

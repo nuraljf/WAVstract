@@ -211,6 +211,88 @@ Next.js 16 (App Router, Turbopack) · React 19 · Tailwind v4 · `motion`
    native -webkit-backdrop-filter frost (warping a uniform color IS the
    color); the fallback renderer parks its rAF loop when nothing registers.
 
+## Done (2026-12-29: performance, reliability + animation pass)
+
+34. ✅ **Long-press menu — REAL root cause found & fixed.** The old `AudioActions`
+    put its scrim + portalled panel inside an `AnimatePresence` whose direct child
+    had no exit animation. After the first close the subtree never unmounted: an
+    INVISIBLE full-screen scrim (`pointer-events-auto fixed inset-0 z-40`,
+    opacity 0) stayed on top of the app and swallowed every later tap — rows
+    stopped playing, long-presses stopped opening the menu, Paste/Extract
+    stopped responding until reload ("intermittent"). Rewrote the menu as a
+    self-managed mount lifecycle + Transitions.dev "Menu dropdown" CSS classes
+    (no AnimatePresence); the panel/scrim now unmount 170ms after close. Also:
+    rows capture the pointer on pointerdown (drift / scrim mounting under the
+    finger can't cancel the hold), 12px move tolerance, pointerleave only
+    cancels mouse pointers, the click that ends a long-press is swallowed (it
+    used to also start playback), scrim clicks are ignored for 260ms after open,
+    and the menu closes on scroll/resize. Pending rows are not playable.
+35. ✅ **Library load slimmed** — `listSounds()` now selects metadata only (no
+    `cover`/`peaks`); the list was 2.72 MB (data-URL covers ≈ 2.2 MB). Covers +
+    peaks load lazily for the visible window in one batched `getSoundDetails()`
+    (`requestDetails`, debounced 120ms; first 16 rows requested on load). Pages
+    1+2 of the metadata list now fetch in parallel, and `id` is an ordering
+    tiebreaker so paging can't skip/duplicate rows. New covers from file
+    extracts (88×88 JPEG center-crop, was full-res PNG) and link imports upload
+    to the `audio` bucket as `cover-<id>` and the row stores the public URL;
+    delete removes the cover too.
+36. ✅ **Extraction: one request, one resolve** — `/api/extract` now returns
+    `multipart/form-data` with `meta` + `audio` + `cover` parts (cover fetched
+    in PARALLEL with the audio server-side). Before: audio resolve, then a
+    second request that re-resolved tikwm for the cover (cold lambdas lost the
+    60s cache → rate-limited → 1.5s retry). Cold import: ~2.55s + 0.33s → ~2.45s
+    total on the test link; `part=audio` (raw) and `part=cover` kept as fallbacks.
+    Client: pending row appears at tap (0.04s), filled with title/cover/duration
+    when the response lands (2.3s cold), no blocking on cover; 45s timeout.
+37. ✅ **Import feedback** — imports prepend a pending row (Transitions.dev
+    skeleton + spinner), switch to the Extracted page and scroll to the top (a
+    row added above a scrolled-away viewport, or on a page it doesn't show on,
+    looked like a failed import); errors now surface as a Transitions.dev toast
+    instead of console-only (clipboard empty/unavailable, import errors, upload
+    failures, library load failure).
+38. ✅ **Playback speed & loading** — audio bytes are read-through cached (48 MB
+    in-memory LRU + Cache Storage `wavstract-audio-v1`), so re-playing an evicted
+    row / after reload doesn't re-download; `sourceFromBlob`/`extractAudio` no
+    longer copy the whole ArrayBuffer before decode (re-read from blob/file on
+    the retry path); prefetch now warms the rows ON SCREEN (top 6, 2 concurrent)
+    instead of the top of the whole library; BPM detection is deferred to idle
+    (was stealing the main thread in the same tick as play); rate glide is now
+    exponential (~95% in ~135ms, was 2.0/s ≈ 600ms full sweep);
+    AudioContext requests `latencyHint: "interactive"`; decode-failure reports
+    are deduped once per sound per session (the 4 undecodable .mov files had
+    produced ~350 duplicate rows); decodeFailure error text no longer "null".
+39. ✅ **Slider / render isolation** — `StudioProvider` now exposes 3 contexts:
+    library/playback (`useStudio`), manipulators (`useStudioControls`), toasts
+    (`useStudioToast`). Dragging a slider re-renders only AudioControls; the 1 Hz
+    position state is gone from context (Timeline derives the elapsed second
+    from `positionMV` itself). AudioList is memoized + every row handler is
+    stable (`useCallback`), so hydrating one row doesn't re-render the window.
+    Measured 60 fps during a continuous slider drag.
+40. ✅ **Wake lock** — held for as long as the page is VISIBLE (was only while
+    playing), re-acquired on visibilitychange + pointerdown after OS release.
+41. ✅ **Animations — Transitions.dev only** (`app/transitions.css`, tokens +
+    classes from the library; existing retuned recipes kept):
+    • numbers: PopText (number pop-in) wired into the slider readout, static
+      mid-drag; NumberSubtle (number-subtle-change) for the elapsed readout
+    • favouriting: LikeHeart (like-button — fill + pop + 8-dot burst, seeded per
+      burst) on favorite rows; bursts only for the just-favorited row
+    • dropdown: AudioActions = menu-dropdown (origin-aware scale 0.97→1 +
+      opacity, 250/150ms, data-origin follows the flip) + scrim fade on same clock
+    • table switching: tabs-sliding pill in FilterNest + page-side-by-side enter
+      (8px slide + 3px blur + fade, direction-aware) on the table wrapper
+    • segmented controls: tabs-sliding pill + icon-swap in AudioControls and
+      ExtractActions; FilterNest icons too
+    • playback: play/pause = icon-swap (MorphPlayPause rewritten, no motion/react)
+    • pending rows: skeleton-reveal (pulse → cross-blur reveal) + spinner;
+      ExtractActions paste shows a spinner while importing
+    • micro-interactions: button-press-and-hover retuned onto `.btn-surface`
+      (press 0.97/0.95 icon in 80ms, release 150ms; hover in 120/out 200); focus
+      ring for keyboard; toast open/close; reduced-motion guards throughout
+42. ✅ **Play button bug** — the timeline play button always showed ▶ even while
+    playing; it now shows the pause glyph (aria-label toggles too).
+43. ✅ **A11y** — sliders are role=slider with aria values + arrow/Home/End keys;
+    FilterNest/AudioControls roles; covers `draggable=false`.
+
 ## TODO (next phases)
 3. **Persistence** — port IndexedDB from `../wavstract-vite-archive/src/lib/audioStorage.js`
    (re-add the `sync`/`file`/local-store branches to `use-studio.tsx`).

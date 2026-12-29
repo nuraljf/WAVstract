@@ -23,7 +23,13 @@ let _ctx: AudioContext | null = null;
 export function getCtx(): AudioContext {
   if (!_ctx) {
     const Ctor = window.AudioContext ?? (window as any).webkitAudioContext;
-    _ctx = new Ctor();
+    // "interactive" asks for the smallest output buffer — makes play/pause and
+    // rate changes audible sooner (the default can add 100ms+ on some devices).
+    try {
+      _ctx = new Ctor({ latencyHint: "interactive" });
+    } catch {
+      _ctx = new Ctor();
+    }
     declarePlaybackSession();
     // Coming back from the lock screen / app switcher: iOS hands the page
     // back with the context suspended (or WebKit's "interrupted") — kick it
@@ -125,6 +131,17 @@ function decodeAudioData(ctx: AudioContext, data: ArrayBuffer): Promise<AudioBuf
     const maybe = ctx.decodeAudioData(data, resolve, reject) as unknown as Promise<AudioBuffer> | undefined;
     if (maybe && typeof maybe.then === "function") maybe.then(resolve, reject);
   });
+}
+
+/** A readable reason for the diagnostics table. WebKit has been seen to reject
+ *  decodeAudioData with `null`, which String() turned into the literal "null". */
+function describeDecodeError(err: unknown): string {
+  if (err && typeof err === "object") {
+    const e = err as { name?: string; message?: string };
+    const text = [e.name, e.message].filter(Boolean).join(": ");
+    if (text) return text.slice(0, 300);
+  }
+  return (typeof err === "string" && err) || "decode failed";
 }
 
 // Safari's decodeAudioData rejects some perfectly-good MP3s over their
@@ -230,11 +247,42 @@ async function decodeWithMpg123(ctx: AudioContext, data: ArrayBuffer): Promise<A
 const forceMpg123 = () =>
   typeof window !== "undefined" && window.location.search.includes("decode=mpg123");
 
+/** Retry path after a native decode failure: ID3-strip retry, then mpg123. */
+async function decodeRetry(
+  ctx: AudioContext,
+  data: ArrayBuffer,
+  original: unknown,
+): Promise<AudioBuffer> {
+  const sync = mpegSyncOffset(new Uint8Array(data));
+  if (sync > 0) {
+    try {
+      return await decodeAudioData(ctx, data.slice(sync));
+    } catch {
+      /* still not it — WASM next */
+    }
+  }
+  if (sync >= 0) {
+    try {
+      return await decodeWithMpg123(ctx, data);
+    } catch {
+      /* not an MPEG stream after all — report the ORIGINAL failure */
+    }
+  }
+  throw original;
+}
+
 /** decodeAudioData with two fallbacks: the ID3-strip retry, then mpg123.
- *  The first attempt decodes a COPY (decodeAudioData detaches the buffer it's
- *  given) so the original bytes stay readable for the retries; mp4-family
- *  containers skip the copy — neither retry means anything to them. */
-async function decodeSmart(ctx: AudioContext, data: ArrayBuffer): Promise<AudioBuffer> {
+ *  decodeAudioData DETACHES the ArrayBuffer it is given, so a retry needs fresh
+ *  bytes. Callers pass `reread` (file.arrayBuffer / blob.arrayBuffer), letting
+ *  the first attempt consume `data` directly — no full defensive copy on the
+ *  happy path. Without `reread` the old copy-safe behaviour is kept.
+ *  mp4-family containers skip the retries — neither fallback means anything
+ *  to them. */
+async function decodeSmart(
+  ctx: AudioContext,
+  data: ArrayBuffer,
+  reread?: () => Promise<ArrayBuffer>,
+): Promise<AudioBuffer> {
   const head = new Uint8Array(data, 0, Math.min(12, data.byteLength));
   const mp4ish =
     head.length >= 8 &&
@@ -249,25 +297,23 @@ async function decodeSmart(ctx: AudioContext, data: ArrayBuffer): Promise<AudioB
     return decodeAudioData(ctx, data);
   }
   if (forceMpg123()) return decodeWithMpg123(ctx, data);
+  if (!reread) {
+    try {
+      return await decodeAudioData(ctx, data.slice(0));
+    } catch (err) {
+      return decodeRetry(ctx, data, err);
+    }
+  }
   try {
-    return await decodeAudioData(ctx, data.slice(0));
+    return await decodeAudioData(ctx, data);
   } catch (err) {
-    const sync = mpegSyncOffset(new Uint8Array(data));
-    if (sync > 0) {
-      try {
-        return await decodeAudioData(ctx, data.slice(sync));
-      } catch {
-        /* still not it — WASM next */
-      }
+    let fresh: ArrayBuffer;
+    try {
+      fresh = await reread();
+    } catch {
+      throw err;
     }
-    if (sync >= 0) {
-      try {
-        return await decodeWithMpg123(ctx, data);
-      } catch {
-        /* not an MPEG stream after all — report the ORIGINAL failure */
-      }
-    }
-    throw err;
+    return decodeRetry(ctx, fresh, err);
   }
 }
 
@@ -318,7 +364,7 @@ export async function extractAudio(file: File): Promise<Extracted> {
   if (file.size <= ANALYSIS_MAX_BYTES) {
     try {
       const arrayBuffer = await file.arrayBuffer();
-      const buffer = await decodeSmart(getCtx(), arrayBuffer);
+      const buffer = await decodeSmart(getCtx(), arrayBuffer, () => file.arrayBuffer());
       if (buffer.duration <= ANALYSIS_MAX_DURATION) {
         return {
           source: { kind: "buffer", buffer },
@@ -364,7 +410,7 @@ export async function sourceFromBlob(
   let decodeError: string | undefined;
   if (blob.size <= ANALYSIS_MAX_BYTES) {
     try {
-      const buffer = await decodeSmart(getCtx(), await blob.arrayBuffer());
+      const buffer = await decodeSmart(getCtx(), await blob.arrayBuffer(), () => blob.arrayBuffer());
       if (buffer.duration <= ANALYSIS_MAX_DURATION) {
         return {
           source: { kind: "buffer", buffer },
@@ -374,7 +420,7 @@ export async function sourceFromBlob(
       }
     } catch (err) {
       // fall through to the element path
-      decodeError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      decodeError = describeDecodeError(err);
       console.warn("[audio] cloud PCM decode failed, using element playback", mime, err);
     }
   }
@@ -619,13 +665,20 @@ export async function extractCover(file: File): Promise<string | null> {
     };
     const grab = () => {
       try {
+        // Square center-crop thumbnail (what the 44px row shows anyway). The old
+        // code exported a FULL-RESOLUTION PNG data URL (often 0.5–2 MB) and
+        // stored it in the row — tiny JPEGs keep covers light on the wire.
+        const size = 88;
+        const vw = video.videoWidth || size;
+        const vh = video.videoHeight || size;
+        const s = Math.min(vw, vh);
         const canvas = document.createElement("canvas");
-        canvas.width = video.videoWidth || 80;
-        canvas.height = video.videoHeight || 80;
+        canvas.width = size;
+        canvas.height = size;
         const g = canvas.getContext("2d");
         if (!g) return finish(null);
-        g.drawImage(video, 0, 0, canvas.width, canvas.height);
-        finish(canvas.toDataURL("image/png"));
+        g.drawImage(video, (vw - s) / 2, (vh - s) / 2, s, s, 0, 0, size, size);
+        finish(canvas.toDataURL("image/jpeg", 0.82));
       } catch {
         finish(null);
       }
@@ -653,13 +706,12 @@ type EndedCb = () => void;
 type TickCb = (position: number) => void;
 type DurationCb = (duration: number) => void;
 
-// Speed/pitch changes GLIDE instead of snapping: the audible rate moves toward
-// the slider's detent in tiny per-frame steps (2.0/s ⇒ a 0.1 detent lands in
-// ~50ms, the full 0.4–1.6 sweep in ~600ms). Fast enough to feel immediate,
-// small enough steps to read as one smooth bend — and zero cuts, nothing
-// restarts.
-const RATE_GLIDE_PER_SEC = 2.0;
-const RATE_EPS = 0.001;
+// Speed/pitch changes GLIDE instead of snapping: the audible rate chases the
+// slider's target exponentially — ~95% of the way in ~135ms whatever the
+// distance, so a drag reads as instant AND never clicks/zippers. Steps are
+// applied per frame with the position math re-anchored (applyRate).
+const RATE_TAU = 0.045; // seconds — exponential smoothing time constant
+const RATE_EPS = 0.002;
 
 class Player {
   private mode: "buffer" | "element" = "buffer";
@@ -820,7 +872,7 @@ class Player {
         const blob = await (await fetch(url)).blob();
         const cap = knownDuration > 0 ? ANALYSIS_MAX_BYTES : ANALYSIS_MAX_BYTES_BLIND;
         if (blob.size > cap) throw new Error("file too large to analyze");
-        const buffer = await decodeSmart(getCtx(), await blob.arrayBuffer());
+        const buffer = await decodeSmart(getCtx(), await blob.arrayBuffer(), () => blob.arrayBuffer());
         if (buffer.duration > ANALYSIS_MAX_DURATION) throw new Error("too long");
         const tl = await bandTimelineFromBuffer(buffer);
         analysisCache.set(url, tl);
@@ -1090,8 +1142,10 @@ class Player {
         this.applyRate(this.targetRate);
         return;
       }
-      const step = RATE_GLIDE_PER_SEC * dt;
-      this.applyRate(Math.abs(diff) <= step ? this.targetRate : this.rate + Math.sign(diff) * step);
+      // exponential chase: 1 - e^(-dt/τ) of the remaining distance each frame
+      const k = 1 - Math.exp(-dt / RATE_TAU);
+      const next = this.rate + diff * k;
+      this.applyRate(Math.abs(this.targetRate - next) <= RATE_EPS ? this.targetRate : next);
       this.rampRaf = requestAnimationFrame(tick);
     };
     this.rampRaf = requestAnimationFrame(tick);

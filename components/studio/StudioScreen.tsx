@@ -1,32 +1,33 @@
 "use client";
 
-// The studio screen (Figma 323-4). Fixed stack — timeline, speed slider,
+// The studio screen (Figma 323-4). Fixed stack — timeline, manipulators,
 // extract button, filter row — over a scrollable audio table. The whole thing
 // is a phone-width column centered on wider viewports.
 //
-// The backdrop photo is a placeholder so the liquid glass has something real to
-// refract while we tune the surfaces; the reactive audio gradient replaces it
-// in a later phase.
+// The table is windowed (only rows near the viewport are mounted) and reads
+// its covers/peaks lazily: StudioScreen tells the provider which cloud ids are
+// on screen (requestDetails / warmVisible) whenever the window changes.
 //
 // Motion respects prefers-reduced-motion app-wide via <MotionConfig reducedMotion="user">.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { MotionConfig } from "motion/react";
-import { useStudio } from "@/lib/use-studio";
+import { useStudio, useStudioToast } from "@/lib/use-studio";
 import { Timeline } from "./Timeline";
 import { AudioControls } from "./AudioControls";
 import { ExtractActions } from "./ExtractActions";
 import { FilterNest, type LibraryPage } from "./FilterNest";
 import { AudioList } from "./AudioList";
+import { Toaster } from "./Toaster";
 
 export function StudioScreen() {
   const {
     sounds,
     activeId,
     isPlaying,
-    position,
     positionMV,
     timelineSound,
+    importSeq,
     extract,
     importFromLink,
     togglePlay,
@@ -34,7 +35,11 @@ export function StudioScreen() {
     renameSound,
     removeSound,
     seek,
+    requestDetails,
+    warmVisible,
+    lastFavoritedId,
   } = useStudio();
+  const { notify } = useStudioToast();
 
   // The library is PAGED (Figma 2026-07 pass): Extracted (file extracts +
   // paste-link imports), Favorites (favorited sounds from anywhere), TikTok
@@ -47,14 +52,9 @@ export function StudioScreen() {
   }, [sounds, page]);
 
   // WINDOWED table (WAV-61): only the rows near the viewport are MOUNTED.
-  // Round 2: rows are ABSOLUTELY positioned inside one constant-height
-  // container (react-window style) instead of flex-gap + resizing spacer divs.
-  // With spacers, every window shift changed three children's heights
-  // mid-momentum — a layout pattern iOS Safari is known to fumble (the
-  // "scrolled far enough and it jumped back to the top" report). Absolute rows
-  // mean NOTHING about the scroller's geometry ever changes: the content is
-  // one fixed-height block and windowing just adds/removes out-of-flow
-  // children, so WebKit has no reason (and no way) to move scrollTop.
+  // Rows are ABSOLUTELY positioned inside one constant-height container
+  // (react-window style) — nothing about the scroller's geometry ever changes
+  // as the window moves, so WebKit never gets a reason to jump scrollTop.
   const ROW_STRIDE = 74; // 64px row + 10px gap, baked into absolute tops
   const OVERSCAN = 720; // px mounted beyond each edge — fling headroom
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -118,13 +118,48 @@ export function StudioScreen() {
     updateRange();
   }, [pageSounds.length, page, updateRange]);
 
-  const selectPage = (p: LibraryPage) => {
-    restoreRef.current = null; // an explicit page tap beats any pending restore
-    setPage(p);
+  // Table-switch motion (Transitions.dev "Page side-by-side" enter half): each
+  // page change remounts the table wrapper keyed by pageAnim.key so it slides
+  // in from the direction of travel with a fade + 3px cross-blur.
+  const [pageAnim, setPageAnim] = useState<{ key: number; dir: number }>({ key: 0, dir: 0 });
+
+  const selectPage = useCallback(
+    (p: LibraryPage) => {
+      restoreRef.current = null; // an explicit page tap beats any pending restore
+      const order: LibraryPage[] = ["extracted", "favorites", "tiktok"];
+      const dir = order.indexOf(p) >= order.indexOf(pageRef.current) ? 1 : -1;
+      setPage(p);
+      setPageAnim((a) => ({ key: a.key + 1, dir }));
+      scrollRef.current?.scrollTo({ top: 0 });
+      setRange({ start: 0, end: 40 }); // window resets per page
+      saveScroll(p, 0);
+    },
+    [saveScroll],
+  );
+
+  // A new pending row was prepended (extract or paste-link import): switch to
+  // the Extracted page and jump to the top, so the row is actually VISIBLE.
+  // Before, an import could land above a scrolled-away viewport (or on a page
+  // the row never shows on) and look like it failed.
+  const lastImportRef = useRef(importSeq);
+  useEffect(() => {
+    if (importSeq === lastImportRef.current) return;
+    lastImportRef.current = importSeq;
+    restoreRef.current = null;
+    setPage("extracted");
+    setPageAnim((a) => ({ key: a.key + 1, dir: 0 }));
     scrollRef.current?.scrollTo({ top: 0 });
-    setRange({ start: 0, end: 40 }); // window resets per page
-    saveScroll(p, 0);
-  };
+    setRange({ start: 0, end: 40 });
+    saveScroll("extracted", 0);
+  }, [importSeq, saveScroll]);
+
+  // iOS Safari only applies :active while a touch listener exists — register a
+  // no-op once so the press states (Transitions.dev button press) work.
+  useEffect(() => {
+    const noop = () => {};
+    document.addEventListener("touchstart", noop, { passive: true });
+    return () => document.removeEventListener("touchstart", noop);
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -156,23 +191,25 @@ export function StudioScreen() {
     [pageSounds, range],
   );
 
+  // Lazy details + warm audio for what's on screen (+ the timeline's sound).
+  // Debounced so a fling through 1000 rows only asks for where it lands.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const ids = visibleSounds.map((s) => s.id);
+      const extra: string[] = [];
+      if (timelineSound?.id) extra.push(timelineSound.id);
+      if (activeId) extra.push(activeId);
+      requestDetails([...ids, ...extra]);
+      warmVisible(ids);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [visibleSounds, timelineSound?.id, activeId, requestDetails, warmVisible]);
+
   const EMPTY_MESSAGES: Record<LibraryPage, string> = {
     extracted: "Extract audio from a video to start your library.",
     favorites: "No favorites yet — hold a sound and tap the heart.",
     tiktok: "No TikTok sounds here yet.",
   };
-
-  // Backdrop is a SOLID #161618 (2026-08 pass — the placeholder photo is
-  // gone): the body carries var(--background), so the screen needs no
-  // backdrop layer at all. With nothing registered on the WebGL glass
-  // fallback, iOS surfaces keep their native -webkit-backdrop-filter frost
-  // over the solid — visually identical to the Chromium path (warping a
-  // uniform color is the color).
-
-  // Keyboard-overlay behavior lives in globals.css: the body is
-  // position:fixed, so iOS has no page to scroll when an input focuses —
-  // no counter-scrolling JS needed (a scrollTo() pin here visibly fought
-  // the keyboard animation).
 
   return (
     <MotionConfig reducedMotion="user">
@@ -185,7 +222,6 @@ export function StudioScreen() {
         <Timeline
           soundId={timelineSound?.id}
           peaks={timelineSound?.peaks}
-          position={position}
           positionMV={positionMV}
           duration={timelineSound?.duration}
           isPlaying={isPlaying && activeId === timelineSound?.id}
@@ -195,7 +231,11 @@ export function StudioScreen() {
 
         <AudioControls />
 
-        <ExtractActions onExtract={extract} onImport={importFromLink} />
+        <ExtractActions
+          onExtract={extract}
+          onImport={importFromLink}
+          onError={(msg) => notify(msg, "error")}
+        />
 
         <FilterNest page={page} onSelect={selectPage} />
       </div>
@@ -203,21 +243,30 @@ export function StudioScreen() {
       {/* scrollable table — one library page at a time, windowed */}
       <div
         ref={scrollRef}
-        className="flex-1 overflow-y-auto overscroll-y-contain px-[20px] pb-[20px]"
+        className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-[20px] pb-[20px]"
       >
-        <AudioList
-          sounds={visibleSounds}
-          startIndex={range.start}
-          totalCount={pageSounds.length}
-          activeId={activeId}
-          isPlaying={isPlaying}
-          emptyMessage={EMPTY_MESSAGES[page]}
-          onPlay={togglePlay}
-          onToggleFavorite={toggleFavorite}
-          onRename={renameSound}
-          onDelete={removeSound}
-        />
+        <div
+          key={pageAnim.key}
+          className={pageAnim.key > 0 ? "t-page-enter" : undefined}
+          style={{ "--page-enter-x": String(pageAnim.dir) } as CSSProperties}
+        >
+          <AudioList
+            sounds={visibleSounds}
+            startIndex={range.start}
+            totalCount={pageSounds.length}
+            activeId={activeId}
+            isPlaying={isPlaying}
+            emptyMessage={EMPTY_MESSAGES[page]}
+            favoritedId={lastFavoritedId}
+            onPlay={togglePlay}
+            onToggleFavorite={toggleFavorite}
+            onRename={renameSound}
+            onDelete={removeSound}
+          />
+        </div>
       </div>
+
+      <Toaster />
     </div>
     </MotionConfig>
   );
