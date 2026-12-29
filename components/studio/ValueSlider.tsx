@@ -62,7 +62,6 @@ export function ValueSlider({
   const laneRef = useRef<HTMLDivElement | null>(null);
   const [laneW, setLaneW] = useState(0);
   const draggingRef = useRef(false);
-  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     const el = laneRef.current;
@@ -128,7 +127,6 @@ export function ValueSlider({
 
   const onPointerDown = (e: React.PointerEvent) => {
     draggingRef.current = true;
-    setDragging(true);
     try {
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     } catch {
@@ -141,7 +139,6 @@ export function ValueSlider({
   };
   const endDrag = () => {
     draggingRef.current = false;
-    setDragging(false);
   };
 
   // Keyboard: arrow keys step through the detents (or 2% of the lane).
@@ -176,10 +173,10 @@ export function ValueSlider({
   return (
     <div className="flex w-full flex-col items-center gap-[10px]">
       {/* readout — 295:1363 "120 BPM": 20px/26 SemiBold, text/primary.
-          Digits pop in (Transitions.dev number pop-in) when the value changes
-          discretely; while the thumb is HELD the digits render statically. */}
-      <div className="text-[20px] leading-[26px] font-semibold whitespace-nowrap text-white">
-        <PopText animate={!dragging} className="text-[20px] leading-[26px] font-semibold text-white">
+          Transitions.dev number pop-in on EVERY change, including during drag
+          (PopText scales its timing with how fast the value is changing). */}
+      <div className="text-[20px] leading-[26px] font-semibold whitespace-nowrap text-white tabular-nums">
+        <PopText className="text-[20px] leading-[26px] font-semibold text-white tabular-nums">
           {format(value)}
         </PopText>
       </div>

@@ -293,6 +293,34 @@ Next.js 16 (App Router, Turbopack) · React 19 · Tailwind v4 · `motion`
 43. ✅ **A11y** — sliders are role=slider with aria values + arrow/Home/End keys;
     FilterNest/AudioControls roles; covers `draggable=false`.
 
+44. ✅ **Number pop-in — real recipe + adaptive speed.** `PopText` now implements
+    the transitions.dev "Number pop-in" drum for real (old glyph leaves upward
+    in a slot, new glyph rises from below, pulls back and springs past 1.0,
+    blur resolves, last two characters stagger 1×/2×) and plays on EVERY change
+    and on first appearance — including live slider drags (it used to render
+    statically while the thumb was held, so the pop was never seen). Timing
+    scales with the gap since the previous change: ≥420ms full recipe (600ms),
+    110–420ms interpolated (shorter travel, less blur, less stagger), <110ms a
+    120ms micro-rise "tick" with no blur and no fade-from-zero so digits stay
+    legible while scrubbing. A snapshot ref keeps the transition DOM stable
+    across re-renders of an unchanged value. The elapsed-time readout now uses
+    PopText too (NumberSubtle deleted); both readouts use tabular-nums.
+45. ✅ **Action-menu dropdown — real menu-dropdown.** The panel was mounting as
+    `.is-closing` (scale 0.99) so the open was effectively a fade. Now the
+    resting state is plain `.t-dropdown` (scale 0.92 → 1, origin-aware at the
+    row corner, 250ms open / 150ms close on cubic-bezier(.22,1,.36,1)) with a
+    proper `is-closing` state; the last row rect is kept so the 150ms
+    scale-down + fade actually plays before unmount (it used to vanish the
+    instant `anchor` went null). Pre-scale widened 0.97 → 0.92 because 3% on a
+    127px panel is ~4px.
+46. ✅ **App icon / branding** — the W mark (provided SVG + 2000px image):
+    `app/icon.svg` (vector tab icon, #111113 tile), `app/icon.png` (512),
+    `app/apple-icon.png` (180, iOS home screen), regenerated `app/favicon.ico`,
+    `app/manifest.ts` (standalone, 192/512 + maskable), `themeColor` #111113,
+    `applicationName` + `appleWebApp` title/status bar in layout metadata.
+47. ✅ **Timeline playhead removed** (Figma edit) — the 2px accent bar over the
+    waveform is gone; the accent progress clip is the only position marker.
+
 ## TODO (next phases)
 3. **Persistence** — port IndexedDB from `../wavstract-vite-archive/src/lib/audioStorage.js`
    (re-add the `sync`/`file`/local-store branches to `use-studio.tsx`).

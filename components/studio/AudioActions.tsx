@@ -22,13 +22,20 @@
 // A long-press opens the menu while the finger is STILL DOWN; the click that
 // ends that press must not close it, so scrim clicks are ignored briefly.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 
 const PANEL_W = 126.955;
 const PANEL_H = 165; // 10 + 45 + 5 + 45 + 5 + 45 + 10
 const GAP = 8; // row ↔ panel
 const CLOSE_MS = 170; // --dropdown-close-dur (150ms) + slack
+// Recipe tokens retuned for a small (127x165) panel: 0.97 is only a ~4px grow
+// here, so the same origin-aware scale is widened to 0.92 (≈10px) to stay
+// legible as a dropdown on a phone.
+const DROPDOWN_TUNE = {
+  "--dropdown-pre-scale": "0.92",
+  "--dropdown-closing-scale": "0.96",
+} as CSSProperties;
 
 export type AudioAction = "rename" | "favorite" | "delete";
 
@@ -52,11 +59,19 @@ export function AudioActions({
   onDelete,
 }: AudioActionsProps) {
   // inDom keeps the panel mounted through its close transition; shown drives
-  // the .is-open class (and only becomes true after the closed frame painted).
+  // the .is-open class (and only becomes true after the closed frame painted);
+  // closing drives .is-closing (150ms scale-down + fade) before unmount.
+  // The resting state before first open is plain `.t-dropdown` (scale 0.92,
+  // opacity 0) — NOT .is-closing, which would start the open from 0.96 and
+  // reduce the open to a bare fade.
   const [inDom, setInDom] = useState(false);
   const [shown, setShown] = useState(false);
+  const [closing, setClosing] = useState(false);
   const openedAt = useRef(0);
   const hideTimer = useRef<number | null>(null);
+  // The row rect disappears the moment the menu closes (anchor → null), but the
+  // panel still needs it to stay in place while .is-closing plays out.
+  const lastAnchor = useRef<DOMRect | null>(null);
 
   useEffect(() => {
     const clearHide = () => {
@@ -67,9 +82,11 @@ export function AudioActions({
     };
     if (open && anchor) {
       clearHide();
+      lastAnchor.current = anchor;
       openedAt.current = performance.now();
       setInDom(true);
       setShown(false);
+      setClosing(false);
       // Let the closed frame paint, then open the transition. Double-rAF is the
       // recipe; the timeout is a safety net for throttled/background tabs where
       // rAF can be parked for a second.
@@ -91,10 +108,12 @@ export function AudioActions({
       };
     }
     setShown(false);
+    setClosing(true);
     clearHide();
     hideTimer.current = window.setTimeout(() => {
       hideTimer.current = null;
       setInDom(false);
+      setClosing(false);
     }, CLOSE_MS);
     return clearHide;
   }, [open, anchor]);
@@ -112,7 +131,8 @@ export function AudioActions({
     };
   }, [open, onClose]);
 
-  if (!inDom || !anchor || typeof document === "undefined") return null;
+  const rect = anchor ?? lastAnchor.current;
+  if (!inDom || !rect || typeof document === "undefined") return null;
 
   const rows: {
     key: AudioAction;
@@ -153,10 +173,10 @@ export function AudioActions({
   ];
 
   // right-aligned to the row, below it unless that would leave the viewport
-  const right = Math.max(8, Math.min(window.innerWidth - PANEL_W - 8, anchor.right - PANEL_W));
-  const below = anchor.bottom + GAP;
+  const right = Math.max(8, Math.min(window.innerWidth - PANEL_W - 8, rect.right - PANEL_W));
+  const below = rect.bottom + GAP;
   const flipped = below + PANEL_H > window.innerHeight - 8;
-  const top = flipped ? anchor.top - GAP - PANEL_H : below;
+  const top = flipped ? rect.top - GAP - PANEL_H : below;
 
   const closeFromScrim = () => {
     if (performance.now() - openedAt.current < 260) return;
@@ -177,8 +197,9 @@ export function AudioActions({
         aria-label="Audio actions"
         data-favorited={favorited ? "true" : undefined}
         data-origin={flipped ? "bottom-right" : "top-right"}
-        className={`t-dropdown ${shown ? "is-open" : "is-closing"} fixed z-50 flex flex-col items-start justify-center gap-[5px] overflow-clip rounded-[26px] p-[10px]`}
+        className={`t-dropdown ${shown ? "is-open" : closing ? "is-closing" : ""} fixed z-50 flex flex-col items-start justify-center gap-[5px] overflow-clip rounded-[26px] p-[10px]`}
         style={{
+          ...DROPDOWN_TUNE,
           left: right,
           top,
           width: PANEL_W,

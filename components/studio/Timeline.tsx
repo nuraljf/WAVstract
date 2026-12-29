@@ -1,7 +1,8 @@
 "use client";
 
 // The timeline card (Figma 323-4 › timeline). A scrubbable waveform with an
-// accent progress reveal + playhead, a 7-label time strip, and a centered
+// accent progress reveal (the Figma playhead was removed — only the accent
+// progress clip marks position now), a 8-label time strip, and a centered
 // play button beside the elapsed / total readout. Everything that moves per
 // frame is driven by the `positionMV` MotionValue — no React renders while the
 // audio plays.
@@ -16,7 +17,7 @@ import {
 } from "motion/react";
 import { Waveform } from "./Waveform";
 import { MorphPlayPause } from "./MorphPlayPause";
-import { NumberSubtle } from "./NumberSubtle";
+import { PopText } from "./PopText";
 import { fmtTime } from "@/lib/use-studio";
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
@@ -50,8 +51,8 @@ export function Timeline({
   const hasSound = !!peaks && peaks.length > 0 && duration > 0;
 
   // The played fraction (0..1). The finger owns it while scrubbing; otherwise
-  // it tracks the live MotionValue. Kept as its own MotionValue so the playhead
-  // + accent clip update without re-rendering.
+  // it tracks the live MotionValue. Kept as its own MotionValue so the accent
+  // clip updates without re-rendering.
   const frac = useMotionValue(0);
   const scrubbing = useRef(false);
   const visRef = useRef<HTMLDivElement | null>(null);
@@ -105,7 +106,6 @@ export function Timeline({
   };
 
   const clip = useTransform(frac, (f) => `inset(0 ${(1 - f) * 100}% 0 0)`);
-  const headLeft = useTransform(frac, (f) => `${f * 100}%`);
 
   const ticks = Array.from({ length: STRIP_LABELS }, (_, i) =>
     hasSound ? fmtTime((duration * i) / (STRIP_LABELS - 1)) : "0:00",
@@ -130,18 +130,12 @@ export function Timeline({
               style={{ cursor: hasSound && onSeek ? "pointer" : "default" }}
             >
               {hasSound ? (
-                <>
-                  <div key={soundId ?? "wave"} className="absolute inset-0">
-                    <Waveform peaks={peaks!} color="rgba(255,255,255,0.85)" build />
-                    <motion.div className="absolute inset-0" style={{ clipPath: clip }}>
-                      <Waveform peaks={peaks!} color="var(--accent)" />
-                    </motion.div>
-                  </div>
-                  <motion.span
-                    className="pointer-events-none absolute top-1/2 h-[50px] w-[2px] -translate-y-1/2 rounded-full bg-[var(--accent)]"
-                    style={{ left: headLeft, marginLeft: -1 }}
-                  />
-                </>
+                <div key={soundId ?? "wave"} className="absolute inset-0">
+                  <Waveform peaks={peaks!} color="rgba(255,255,255,0.85)" build />
+                  <motion.div className="absolute inset-0" style={{ clipPath: clip }}>
+                    <Waveform peaks={peaks!} color="var(--accent)" />
+                  </motion.div>
+                </div>
               ) : (
                 <Waveform peaks={PLACEHOLDER} color="rgba(255,255,255,0.12)" />
               )}
@@ -174,8 +168,10 @@ export function Timeline({
             <MorphPlayPause playing={isPlaying} size={20} />
           </button>
 
-          <p className="flex items-baseline text-[16px] leading-[21px] whitespace-nowrap text-[var(--text-light)]">
-            <NumberSubtle value={elapsed} format={fmtTime} />
+          <p className="flex items-baseline text-[16px] leading-[21px] whitespace-nowrap text-[var(--text-light)] tabular-nums">
+            <PopText className="text-[16px] leading-[21px] text-[var(--text-light)] tabular-nums">
+              {fmtTime(elapsed)}
+            </PopText>
             <span className="text-[var(--text-inactive)]">&nbsp;/ {fmtTime(duration)}</span>
           </p>
         </div>

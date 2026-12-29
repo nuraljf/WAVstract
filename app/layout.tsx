@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -15,6 +15,20 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "WAVstract",
   description: "Extract audio from any video — slow it down or speed it up, pitch and all.",
+  applicationName: "WAVstract",
+  // Home-screen app: the W mark (app/apple-icon.png) + standalone status bar.
+  appleWebApp: {
+    capable: true,
+    title: "WAVstract",
+    statusBarStyle: "black",
+  },
+  // Icons come from the file conventions: app/icon.svg (vector, browser tab),
+  // app/icon.png (512), app/apple-icon.png (180, iOS home screen),
+  // app/favicon.ico (legacy), and app/manifest.ts (Android / maskable).
+};
+
+export const viewport: Viewport = {
+  themeColor: "#111113",
 };
 
 export default function RootLayout({
